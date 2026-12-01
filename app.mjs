@@ -1,6 +1,6 @@
 #!/usr/local/bin/node
 
-import { Reader } from "@maxmind/geoip2-node";
+import { AddressNotFoundError, Reader } from "@maxmind/geoip2-node";
 import * as fs from "fs";
 import path from "path";
 import * as readline from "readline";
@@ -24,6 +24,18 @@ const CountryDbBuffer = fs.readFileSync(
   __dirname + "/maxmind/GeoLite2-Country.mmdb"
 );
 const CountryReader = Reader.openBuffer(CountryDbBuffer);
+
+const lookupGeoIp = (reader, method, ipAddress) => {
+  try {
+    return reader[method](ipAddress);
+  } catch (error) {
+    if (error instanceof AddressNotFoundError) {
+      console.error(`GeoIP ${method} lookup failed: ${error.message}`);
+      return undefined;
+    }
+    throw error;
+  }
+};
 
 const redis = new Redis(process.env.REDIS_URL);
 
@@ -67,7 +79,8 @@ const pubkeyAllowList = {
 };
 
 const pubkeyDenyList = {
-  f1ea91eeab7988ed00e3253d5d50c66837433995348d7d97f968a0ceb81e0929: true,
+  "f1ea91eeab7988ed00e3253d5d50c66837433995348d7d97f968a0ceb81e0929": true,
+  "3899d9c7ff699f188b2f831b4fd6045745ba772e69d3ee38b04befd9f01ef857": true,
 };
 
 const AsnAllowList = {
@@ -78,6 +91,9 @@ const AsnDenyList = {
   16509: true, // Hosting AWS https://ipinfo.io/AS16509
   132825: true, // VPN MYTEK TRADING PTY LTD https://ipinfo.io/132825
   212238: true, // Hosting Datacamp Limited https://ipinfo.io/AS212238
+  45102: true, // Alibaba (US) Technology Co., Ltd. https://ipinfo.io/AS45102
+  10010: true, // TOKAI Communications Corporation https://ipinfo.io/AS10010
+  61112: true, // AkileCloud Network https://ipinfo.io/AS61112
 };
 
 const CountryAllowList = {
@@ -194,11 +210,15 @@ rl.on("line", async (line) => {
     return;
   }
 
-  if (AsnDenyList[AsnReader.asn(req.sourceInfo).autonomousSystemNumber]) {
+  const asnNumber = lookupGeoIp(
+    AsnReader,
+    "asn",
+    req.sourceInfo
+  )?.autonomousSystemNumber;
+
+  if (AsnDenyList[asnNumber]) {
     res.action = "reject";
-    res.msg = `blocked: ASN ${
-      AsnReader.asn(req.sourceInfo).autonomousSystemNumber
-    } not allowed`;
+    res.msg = `blocked: ASN ${asnNumber} not allowed`;
     console.log(JSON.stringify(res));
     return;
   }
@@ -217,20 +237,22 @@ rl.on("line", async (line) => {
     return;
   }
 
-  if (AsnAllowList[AsnReader.asn(req.sourceInfo).autonomousSystemNumber]) {
+  if (AsnAllowList[asnNumber]) {
     console.error("Allow: Allowed ASN");
     res.action = "accept";
     console.log(JSON.stringify(res));
     return;
   }
 
-  if (
-    !CountryAllowList[CountryReader.country(req.sourceInfo).country.isoCode]
-  ) {
+  const countryCode = lookupGeoIp(
+    CountryReader,
+    "country",
+    req.sourceInfo
+  )?.country?.isoCode;
+
+  if (!CountryAllowList[countryCode]) {
     res.action = "reject";
-    res.msg = `blocked: Country ${
-      CountryReader.country(req.sourceInfo).country.isoCode
-    } not allowed`;
+    res.msg = `blocked: Country ${countryCode ?? "unknown"} not allowed`;
     console.log(JSON.stringify(res));
     return;
   }
