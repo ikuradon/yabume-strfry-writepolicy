@@ -1,6 +1,6 @@
 #!/usr/local/bin/node
 
-import { Reader } from "@maxmind/geoip2-node";
+import { AddressNotFoundError, Reader } from "@maxmind/geoip2-node";
 import * as fs from "fs";
 import path from "path";
 import * as readline from "readline";
@@ -8,6 +8,7 @@ import { fileURLToPath } from "url";
 import * as dotenv from "dotenv";
 import { Redis } from "ioredis";
 import { RateLimiterMemory } from "rate-limiter-flexible";
+import { auditLine, createGeoIpFailureLogger } from "./log.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -24,6 +25,20 @@ const CountryDbBuffer = fs.readFileSync(
   __dirname + "/maxmind/GeoLite2-Country.mmdb"
 );
 const CountryReader = Reader.openBuffer(CountryDbBuffer);
+
+const geoIpFailureLogger = createGeoIpFailureLogger();
+
+const lookupGeoIp = (reader, method, ipAddress) => {
+  try {
+    return reader[method](ipAddress);
+  } catch (error) {
+    if (error instanceof AddressNotFoundError) {
+      geoIpFailureLogger.report(method, ipAddress, error.message);
+      return undefined;
+    }
+    throw error;
+  }
+};
 
 const redis = new Redis(process.env.REDIS_URL);
 
@@ -67,7 +82,8 @@ const pubkeyAllowList = {
 };
 
 const pubkeyDenyList = {
-  f1ea91eeab7988ed00e3253d5d50c66837433995348d7d97f968a0ceb81e0929: true,
+  "f1ea91eeab7988ed00e3253d5d50c66837433995348d7d97f968a0ceb81e0929": true,
+  "3899d9c7ff699f188b2f831b4fd6045745ba772e69d3ee38b04befd9f01ef857": true,
 };
 
 const AsnAllowList = {
@@ -78,6 +94,9 @@ const AsnDenyList = {
   16509: true, // Hosting AWS https://ipinfo.io/AS16509
   132825: true, // VPN MYTEK TRADING PTY LTD https://ipinfo.io/132825
   212238: true, // Hosting Datacamp Limited https://ipinfo.io/AS212238
+  45102: true, // Alibaba (US) Technology Co., Ltd. https://ipinfo.io/AS45102
+  10010: true, // TOKAI Communications Corporation https://ipinfo.io/AS10010
+  61112: true, // AkileCloud Network https://ipinfo.io/AS61112
 };
 
 const CountryAllowList = {
@@ -110,8 +129,14 @@ const isRateLimited = async (pubkey) => {
     .catch(() => true);
 };
 
+const accept = (req, res) => {
+  res.action = "accept";
+  const audit = auditLine(req, res);
+  if (audit) console.error(audit);
+  console.log(JSON.stringify(res));
+};
+
 rl.on("line", async (line) => {
-  console.error(line);
   let req = JSON.parse(line);
   let res = {};
   try {
@@ -143,8 +168,7 @@ rl.on("line", async (line) => {
   }
 
   if (req.sourceType === "Stream") {
-    res.action = "accept";
-    console.log(JSON.stringify(res));
+    accept(req, res);
     return;
   }
 
@@ -174,69 +198,61 @@ rl.on("line", async (line) => {
     }
   });
   if (isLocalIp) {
-    console.error("Allow: Local IP");
-    res.action = "accept";
-    console.log(JSON.stringify(res));
+    accept(req, res);
     return;
   }
 
   if (await isPassportHolder(req.event.pubkey)) {
-    console.error("Allow: Passport user");
-    res.action = "accept";
-    console.log(JSON.stringify(res));
+    accept(req, res);
     return;
   }
 
   if (pubkeyAllowList[req.event.pubkey]) {
-    console.error("Allow: user");
-    res.action = "accept";
-    console.log(JSON.stringify(res));
+    accept(req, res);
     return;
   }
 
-  if (AsnDenyList[AsnReader.asn(req.sourceInfo).autonomousSystemNumber]) {
+  const asnNumber = lookupGeoIp(
+    AsnReader,
+    "asn",
+    req.sourceInfo
+  )?.autonomousSystemNumber;
+
+  if (AsnDenyList[asnNumber]) {
     res.action = "reject";
-    res.msg = `blocked: ASN ${
-      AsnReader.asn(req.sourceInfo).autonomousSystemNumber
-    } not allowed`;
+    res.msg = `blocked: ASN ${asnNumber} not allowed`;
     console.log(JSON.stringify(res));
     return;
   }
 
   if (kindAllowList[req.event.kind]) {
-    console.error("Allow: kind");
-    res.action = "accept";
-    console.log(JSON.stringify(res));
+    accept(req, res);
     return;
   }
 
   if (20000 <= req.event.kind && req.event.kind < 30000) {
-    console.error("Allow: ephemeral event");
-    res.action = "accept";
-    console.log(JSON.stringify(res));
+    accept(req, res);
     return;
   }
 
-  if (AsnAllowList[AsnReader.asn(req.sourceInfo).autonomousSystemNumber]) {
-    console.error("Allow: Allowed ASN");
-    res.action = "accept";
-    console.log(JSON.stringify(res));
+  if (AsnAllowList[asnNumber]) {
+    accept(req, res);
     return;
   }
 
-  if (
-    !CountryAllowList[CountryReader.country(req.sourceInfo).country.isoCode]
-  ) {
+  const countryCode = lookupGeoIp(
+    CountryReader,
+    "country",
+    req.sourceInfo
+  )?.country?.isoCode;
+
+  if (!CountryAllowList[countryCode]) {
     res.action = "reject";
-    res.msg = `blocked: Country ${
-      CountryReader.country(req.sourceInfo).country.isoCode
-    } not allowed`;
+    res.msg = `blocked: Country ${countryCode ?? "unknown"} not allowed`;
     console.log(JSON.stringify(res));
     return;
   }
 
-  console.error("Allow: No rule");
-  res.action = "accept";
-  console.log(JSON.stringify(res));
+  accept(req, res);
   return;
 });

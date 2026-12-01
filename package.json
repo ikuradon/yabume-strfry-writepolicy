@@ -1,4 +1,7 @@
 {
+  "scripts": {
+    "test": "node --test"
+  },
   "dependencies": {
     "@maxmind/geoip2-node": "^4.2.0",
     "dotenv": "^16.3.1",
