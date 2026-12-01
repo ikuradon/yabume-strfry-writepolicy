@@ -8,6 +8,7 @@ import { fileURLToPath } from "url";
 import * as dotenv from "dotenv";
 import { Redis } from "ioredis";
 import { RateLimiterMemory } from "rate-limiter-flexible";
+import { auditLine, createGeoIpFailureLogger } from "./log.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -25,12 +26,14 @@ const CountryDbBuffer = fs.readFileSync(
 );
 const CountryReader = Reader.openBuffer(CountryDbBuffer);
 
+const geoIpFailureLogger = createGeoIpFailureLogger();
+
 const lookupGeoIp = (reader, method, ipAddress) => {
   try {
     return reader[method](ipAddress);
   } catch (error) {
     if (error instanceof AddressNotFoundError) {
-      console.error(`GeoIP ${method} lookup failed: ${error.message}`);
+      geoIpFailureLogger.report(method, ipAddress, error.message);
       return undefined;
     }
     throw error;
@@ -126,8 +129,14 @@ const isRateLimited = async (pubkey) => {
     .catch(() => true);
 };
 
+const accept = (req, res) => {
+  res.action = "accept";
+  const audit = auditLine(req, res);
+  if (audit) console.error(audit);
+  console.log(JSON.stringify(res));
+};
+
 rl.on("line", async (line) => {
-  console.error(line);
   let req = JSON.parse(line);
   let res = {};
   try {
@@ -159,8 +168,7 @@ rl.on("line", async (line) => {
   }
 
   if (req.sourceType === "Stream") {
-    res.action = "accept";
-    console.log(JSON.stringify(res));
+    accept(req, res);
     return;
   }
 
@@ -190,23 +198,17 @@ rl.on("line", async (line) => {
     }
   });
   if (isLocalIp) {
-    console.error("Allow: Local IP");
-    res.action = "accept";
-    console.log(JSON.stringify(res));
+    accept(req, res);
     return;
   }
 
   if (await isPassportHolder(req.event.pubkey)) {
-    console.error("Allow: Passport user");
-    res.action = "accept";
-    console.log(JSON.stringify(res));
+    accept(req, res);
     return;
   }
 
   if (pubkeyAllowList[req.event.pubkey]) {
-    console.error("Allow: user");
-    res.action = "accept";
-    console.log(JSON.stringify(res));
+    accept(req, res);
     return;
   }
 
@@ -224,23 +226,17 @@ rl.on("line", async (line) => {
   }
 
   if (kindAllowList[req.event.kind]) {
-    console.error("Allow: kind");
-    res.action = "accept";
-    console.log(JSON.stringify(res));
+    accept(req, res);
     return;
   }
 
   if (20000 <= req.event.kind && req.event.kind < 30000) {
-    console.error("Allow: ephemeral event");
-    res.action = "accept";
-    console.log(JSON.stringify(res));
+    accept(req, res);
     return;
   }
 
   if (AsnAllowList[asnNumber]) {
-    console.error("Allow: Allowed ASN");
-    res.action = "accept";
-    console.log(JSON.stringify(res));
+    accept(req, res);
     return;
   }
 
@@ -257,8 +253,6 @@ rl.on("line", async (line) => {
     return;
   }
 
-  console.error("Allow: No rule");
-  res.action = "accept";
-  console.log(JSON.stringify(res));
+  accept(req, res);
   return;
 });
