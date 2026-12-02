@@ -12,6 +12,12 @@
     "types": ["node"],
     "skipLibCheck": true
   },
-  "include": ["*.mjs", "lib/**/*.mjs", "test/**/*.mjs", "bench/**/*.mjs"],
+  "include": [
+    "*.mjs",
+    "lib/**/*.mjs",
+    "test/**/*.mjs",
+    "bench/**/*.mjs",
+    "scripts/**/*.mjs"
+  ],
   "exclude": ["node_modules", "test/legacy"]
 }

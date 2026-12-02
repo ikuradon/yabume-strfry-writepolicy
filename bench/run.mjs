@@ -106,10 +106,9 @@ const workload = () => {
  */
 const run = async (dir, entry, lines) => {
   const t0 = performance.now();
-  const legacyHooks = join(ROOT, "bench/legacy-register.mjs");
   const child = spawn(
     process.execPath,
-    entry === "legacy" ? ["--import", legacyHooks, "app.mjs"] : [entry],
+    [entry === "legacy" ? "app.mjs" : entry],
     {
       cwd: dir,
       env: { ...process.env, REDIS_URL },

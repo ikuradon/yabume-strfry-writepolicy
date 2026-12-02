@@ -1,62 +1,101 @@
 // 新旧比較: 旧実装（da60e58 の app.mjs をそのまま test/legacy に置いたもの）と新実装に、
 // 外部依存をスタブにした同じ入力を 1 件ずつ流し、stdout の応答と監査ログ・GeoIP の失敗ログが
-// 一致することを確かめる。違ってよいのは NIP-70 の追加分（sourceType=Stream の保護イベント）だけ。
+// 一致することを確かめる。スタブの Redis は偽の時計を進め、遅延・応答なし・エラー・期限の境界の値を返す
+// （test/stubs/ioredis.mjs）。違ってよいのは次の 2 つだけ:
+//   - NIP-70 の追加分（sourceType=Stream の保護イベントを reject）
+//   - 旧実装が応答せずに終わっていた・落ちていた不正な入力に、新実装はすぐ応答する
+//     （id があれば reject、id が無ければ id の無いエラー行。lib/plugin-io.mjs）
 //
 // 件数は DIFF_CASES（既定 6000 件 × CHAT の有無 2 通り）、シードは DIFF_SEED で変えられる。
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MSG_PROTECTED, MSG_REPOST_EMBEDS_PROTECTED } from "../lib/nip70.mjs";
+import { MSG_INTERNAL_ERROR, MSG_INVALID_REQUEST } from "../lib/plugin-io.mjs";
 import { generateCases } from "./support/cases.mjs";
 import { PluginProcess } from "./support/plugin-process.mjs";
 
 const CASES = Number(process.env.DIFF_CASES ?? 6000);
 const SEED = Number(process.env.DIFF_SEED ?? 20261202);
-/** rate limit（60 秒の窓）や GeoIP のログの窓をまたがないよう、この件数ごとに両方を起動し直す */
+/** GeoIP のログの窓（実時間 60 秒）をまたがないよう、この件数ごとに両方を起動し直す */
 const SEGMENT = 3000;
 
-/** 比較の基準となる NIP-70 の判定（lib/nip70.mjs とは別に書いたもの） */
-const isProtectedOracle = (/** @type {any} */ event) => {
-  const tagged = (/** @type {any} */ tags) =>
-    Array.isArray(tags) && tags.some((t) => Array.isArray(t) && t[0] === "-");
-  if (tagged(event?.tags)) return MSG_PROTECTED;
-  return null;
-};
-const repostOracle = (/** @type {any} */ event) => {
-  if (event?.kind !== 6 && event?.kind !== 16) return null;
-  if (typeof event.content !== "string") return null;
-  if (event.content.includes('["-"]')) return MSG_REPOST_EMBEDS_PROTECTED;
-  try {
-    const tags = JSON.parse(event.content)?.tags;
-    if (
-      Array.isArray(tags) &&
-      tags.some((t) => Array.isArray(t) && t[0] === "-")
-    ) {
-      return MSG_REPOST_EMBEDS_PROTECTED;
-    }
-  } catch {
-    // 埋め込みではない
+/**
+ * 比較の基準となる NIP-70 の判定。strfry の RelayIngester.cpp と events.cpp をそのまま写したもの
+ * （lib/nip70.mjs とは別に書いた）。
+ * @param {any} event
+ */
+const strfryNip70 = (event) => {
+  if (event === null || typeof event !== "object") return null;
+  if (
+    (event.kind === 6 || event.kind === 16) &&
+    typeof event.content === "string" &&
+    event.content.indexOf('["-"]') !== -1
+  ) {
+    return MSG_REPOST_EMBEDS_PROTECTED;
+  }
+  for (const tag of Array.isArray(event.tags) ? event.tags : []) {
+    if (!Array.isArray(tag) || tag.length < 1 || tag[0] !== "-") continue;
+    const val = tag.length >= 2 ? tag[1] : "";
+    if (typeof val !== "string") continue;
+    if (Buffer.byteLength(val, "utf8") <= 255) return MSG_PROTECTED;
   }
   return null;
 };
 
-/** 旧実装の応答から、新実装で期待する応答を作る */
-const expectedResponse = (
-  /** @type {string} */ line,
-  /** @type {string[]} */ oldOut,
-) => {
-  if (oldOut.length !== 1) return { out: oldOut, nip70: false };
-  const req = JSON.parse(line);
-  const res = JSON.parse(oldOut[0]);
-  if (req?.sourceType !== "Stream" || res.action !== "accept") {
-    return { out: oldOut, nip70: false };
+/** @param {string} line */
+const parse = (line) => {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return undefined;
   }
-  const msg = repostOracle(req.event) ?? isProtectedOracle(req.event);
-  if (msg === null) return { out: oldOut, nip70: false };
-  return {
-    out: [JSON.stringify({ id: res.id, action: "reject", msg })],
-    nip70: true,
-  };
+};
+
+/**
+ * 旧実装の結果から、新実装で期待する応答を作る。
+ * @param {string} line
+ * @param {import("./support/plugin-process.mjs").Exchange} old
+ */
+const expectedResponse = (line, old) => {
+  const req = parse(line);
+  const event = req !== null && typeof req === "object" ? req.event : undefined;
+  const id = event !== null && typeof event === "object" ? event.id : undefined;
+  if (id === undefined) {
+    return {
+      out: [JSON.stringify({ action: "reject", msg: MSG_INVALID_REQUEST })],
+      kind: "invalid",
+    };
+  }
+  if (old.stdout.length === 0) {
+    if (old.exited) {
+      return {
+        out: [
+          JSON.stringify({ id, action: "reject", msg: MSG_INTERNAL_ERROR }),
+        ],
+        kind: "internal",
+      };
+    }
+    if (req.type !== "new" && req.type !== "lookback") {
+      const msg = "error: unexpected request type";
+      return {
+        out: [JSON.stringify({ id, action: "reject", msg })],
+        kind: "type",
+      };
+    }
+    return { out: [], kind: "same" }; // lookback、Redis が応答しない
+  }
+  const res = parse(old.stdout[0]);
+  if (req.sourceType === "Stream" && res.action === "accept") {
+    const msg = strfryNip70(event);
+    if (msg !== null) {
+      return {
+        out: [JSON.stringify({ id: res.id, action: "reject", msg })],
+        kind: "nip70",
+      };
+    }
+  }
+  return { out: old.stdout, kind: "same" };
 };
 
 const isComparedStderr = (/** @type {string} */ l) =>
@@ -71,7 +110,8 @@ for (const chat of [undefined, "deny"]) {
     const lines = generateCases(SEED + (chat ? 1 : 0), CASES);
     /** @type {Set<string>} */
     const nip70Rejected = new Set();
-    const stats = { accept: 0, reject: 0, none: 0, nip70: 0, crashed: 0 };
+    /** @type {Record<string, number>} */
+    const stats = { accept: 0, reject: 0, none: 0, legacyCrashed: 0 };
     try {
       for (let i = 0; i < lines.length; i++) {
         if (i > 0 && i % SEGMENT === 0) {
@@ -82,15 +122,16 @@ for (const chat of [undefined, "deny"]) {
           legacy.request(line),
           current.request(line),
         ]);
-        const expected = expectedResponse(line, a.stdout);
+        const expected = expectedResponse(line, a);
         assert.deepEqual(b.stdout, expected.out, `#${i}: ${line}`);
-        assert.equal(b.exited, a.exited, `#${i} exit: ${line}`);
-        if (expected.nip70) {
-          stats.nip70++;
+        assert.equal(b.exited, false, `#${i} exited: ${line}`);
+        stats[expected.kind] = (stats[expected.kind] ?? 0) + 1;
+        if (expected.kind === "nip70") {
           nip70Rejected.add(JSON.parse(line).event.id);
         }
         if (a.exited) {
-          stats.crashed++;
+          // 旧実装は落ちて状態（rate limit など）を失うので、新実装も起動し直して揃える
+          stats.legacyCrashed++;
           await Promise.all([legacy.restart(), current.restart()]);
         }
         if (b.stdout.length === 0) stats.none++;
@@ -101,6 +142,8 @@ for (const chat of [undefined, "deny"]) {
       await Promise.all([legacy.stop(), current.stop()]);
     }
 
+    assert.deepEqual(legacy.late, [], "遅れて届いた応答（旧）");
+    assert.deepEqual(current.late, [], "遅れて届いた応答（新）");
     const legacyLogs = legacy.stderr
       .filter(isComparedStderr)
       .filter(
@@ -120,9 +163,10 @@ for (const chat of [undefined, "deny"]) {
         geoIpLogs,
       }),
     );
-    assert.ok(
-      stats.nip70 > 0 && stats.accept > 0 && stats.reject > 0 && stats.none > 0,
-    );
+    for (const kind of ["nip70", "internal", "invalid", "type"]) {
+      assert.ok(stats[kind] > 0, kind);
+    }
+    assert.ok(stats.accept > 0 && stats.reject > 0 && stats.none > 0);
     assert.ok(geoIpLogs > 0);
   });
 }

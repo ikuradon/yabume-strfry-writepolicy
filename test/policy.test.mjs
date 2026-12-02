@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createPassportChecker } from "../lib/passport.mjs";
 import { createWritePolicy } from "../lib/policy.mjs";
 
 const JP_IP = "203.0.113.1";
@@ -13,39 +14,35 @@ const setup = ({
   chatDeny = false,
   rateLimited = false,
 } = {}) => {
-  const calls = {
-    passport: 0,
-    asn: 0,
-    country: 0,
-    logs: /** @type {string[]} */ ([]),
-  };
+  /** @type {string[]} */
+  const order = [];
   const decide = createWritePolicy({
     chatDeny,
-    isRateLimited: async () => rateLimited,
-    isLocalIp: (ip) => ip.startsWith("10."),
+    isRateLimited: async () => {
+      order.push("rate");
+      return rateLimited;
+    },
+    isLocalIp: (ip) => {
+      order.push("local");
+      return ip.startsWith("10.");
+    },
     isPassportHolder: async () => {
-      calls.passport++;
+      order.push("passport");
       return passport;
     },
-    lookupAsn: (ip, deferred) => {
-      calls.asn++;
+    lookupAsn: (ip) => {
+      order.push("asn");
       if (ip === "bad") throw new Error("invalid ip");
-      if (ip === UNKNOWN_IP) {
-        deferred.push(() => calls.logs.push(`asn ${ip}`));
-        return undefined;
-      }
+      if (ip === UNKNOWN_IP) return undefined;
       return { autonomousSystemNumber: ip === AWS_IP ? 16509 : 2516 };
     },
-    lookupCountry: (ip, deferred) => {
-      calls.country++;
-      if (ip === UNKNOWN_IP) {
-        deferred.push(() => calls.logs.push(`country ${ip}`));
-        return undefined;
-      }
+    lookupCountry: (ip) => {
+      order.push("country");
+      if (ip === UNKNOWN_IP) return undefined;
       return { country: { isoCode: ip === JP_IP ? "JP" : "US" } };
     },
   });
-  return { decide, calls };
+  return { decide, order };
 };
 
 const req = (/** @type {object} */ event, sourceInfo = JP_IP, extra = {}) => ({
@@ -64,24 +61,26 @@ const req = (/** @type {object} */ event, sourceInfo = JP_IP, extra = {}) => ({
   ...extra,
 });
 
-test("日本からの普通の投稿は Redis を引かずに accept", async () => {
-  const { decide, calls } = setup();
+test("段階の順序は旧実装と同じ（rate limit → ローカル → パスポート → ASN → 国）", async () => {
+  const { decide, order } = setup();
   assert.deepEqual(await decide(req({})), { action: "accept" });
-  assert.equal(calls.passport, 0);
-  assert.equal(calls.country, 1);
+  assert.deepEqual(order, ["rate", "local", "passport", "asn", "country"]);
 });
 
-test("kind の許可リストは国を引かずに accept", async () => {
-  const { decide, calls } = setup();
-  assert.deepEqual(await decide(req({ kind: 7 }, US_IP)), { action: "accept" });
-  assert.deepEqual(await decide(req({ kind: 22242 }, US_IP)), {
+test("パスポートは許可リストの pubkey や国内からでも必ず問い合わせる（旧実装と同じ）", async () => {
+  const me = "b707d6be7fd9cc9e1aee83e81c3994156cfcf74ded5b09111930fdeeeb5a0c20";
+  const { decide, order } = setup();
+  assert.deepEqual(await decide(req({ pubkey: me }, US_IP)), {
     action: "accept",
   });
-  assert.equal(calls.country, 0);
-  assert.equal(calls.passport, 0);
+  assert.deepEqual(order, ["rate", "local", "passport"]);
 });
 
-test("拒否になるときだけパスポートを確かめ、持っていれば accept", async () => {
+test("パスポートを持てば ASN・国を見ずに accept、持たなければ拒否", async () => {
+  const on = setup({ passport: true });
+  assert.deepEqual(await on.decide(req({}, AWS_IP)), { action: "accept" });
+  assert.deepEqual(await on.decide(req({}, "bad")), { action: "accept" });
+  assert.ok(!on.order.includes("asn"));
   const off = setup();
   assert.deepEqual(await off.decide(req({}, US_IP)), {
     action: "reject",
@@ -91,49 +90,84 @@ test("拒否になるときだけパスポートを確かめ、持っていれ�
     action: "reject",
     msg: "blocked: ASN 16509 not allowed",
   });
-  assert.equal(off.calls.passport, 2);
-  const on = setup({ passport: true });
-  assert.deepEqual(await on.decide(req({}, US_IP)), { action: "accept" });
-  assert.deepEqual(await on.decide(req({}, AWS_IP)), { action: "accept" });
-});
-
-test("GeoIP の失敗ログはパスポートを持たないときだけ出す（旧実装と同じ）", async () => {
-  const off = setup();
   assert.deepEqual(await off.decide(req({}, UNKNOWN_IP)), {
     action: "reject",
     msg: "blocked: Country unknown not allowed",
   });
-  assert.deepEqual(off.calls.logs, [
-    `asn ${UNKNOWN_IP}`,
-    `country ${UNKNOWN_IP}`,
+  await assert.rejects(off.decide(req({}, "bad")), /invalid ip/);
+});
+
+test("kind の許可リストと一時イベントは国を見ずに accept", async () => {
+  const { decide, order } = setup();
+  assert.deepEqual(await decide(req({ kind: 7 }, US_IP)), { action: "accept" });
+  assert.deepEqual(await decide(req({ kind: 22242 }, US_IP)), {
+    action: "accept",
+  });
+  assert.ok(!order.includes("country"));
+});
+
+test("Redis が応答しなければ応答も返さない（旧実装と同じく strfry の期限切れで reject になる）", async () => {
+  const decide = createWritePolicy({
+    chatDeny: false,
+    isRateLimited: async () => false,
+    isLocalIp: () => false,
+    isPassportHolder: createPassportChecker({
+      get: () => new Promise(() => {}),
+    }),
+    lookupAsn: () => ({ autonomousSystemNumber: 2516 }),
+    lookupCountry: () => ({ country: { isoCode: "JP" } }),
+  });
+  const result = await Promise.race([
+    decide(req({ kind: 7 })),
+    new Promise((resolve) => setTimeout(() => resolve("pending"), 50)),
   ]);
-  const on = setup({ passport: true });
-  assert.deepEqual(await on.decide(req({ kind: 7 }, UNKNOWN_IP)), {
-    action: "accept",
-  });
-  assert.deepEqual(on.calls.logs, []);
-  const off2 = setup();
-  assert.deepEqual(await off2.decide(req({ kind: 7 }, UNKNOWN_IP)), {
-    action: "accept",
-  });
-  assert.deepEqual(off2.calls.logs, [`asn ${UNKNOWN_IP}`]);
+  assert.equal(result, "pending");
 });
 
-test("GeoIP の例外はパスポートを持たないときだけ投げる", async () => {
-  await assert.rejects(setup().decide(req({}, "bad")), /invalid ip/);
-  assert.deepEqual(await setup({ passport: true }).decide(req({}, "bad")), {
-    action: "accept",
+test("パスポートの期限は問い合わせの前の時刻と比べる（境界のちょうど今は期限内）", async (t) => {
+  let now = 1700000000000;
+  t.mock.method(Date, "now", () => now);
+  const RealDate = Date;
+  t.mock.property(
+    globalThis,
+    "Date",
+    /** @type {DateConstructor} */ (
+      /** @type {unknown} */ (
+        class extends RealDate {
+          /** @param {any[]} args */
+          constructor(...args) {
+            // @ts-ignore
+            super(...(args.length ? args : [now]));
+          }
+        }
+      )
+    ),
+  );
+  /** @param {(at: number) => string | null} value */
+  const checker = (value) =>
+    createPassportChecker({
+      get: async () => {
+        const v = value(now);
+        now += 10; // 問い合わせに 10ms かかる
+        return v;
+      },
+    });
+  assert.equal(await checker((at) => String(at))("p"), true);
+  assert.equal(await checker((at) => String(at - 1))("p"), undefined);
+  assert.equal(await checker((at) => String(at + 5))("p"), true);
+  assert.equal(await checker(() => null)("p"), undefined);
+  const errors = createPassportChecker({
+    get: async () => {
+      throw new Error("down");
+    },
   });
+  t.mock.method(console, "error", () => {});
+  assert.equal(await errors("p"), false);
 });
 
-test("ローカル・許可リストの pubkey・rate limit・拒否リスト", async () => {
-  const { decide, calls } = setup();
+test("ローカル・rate limit・拒否リスト", async () => {
+  const { decide } = setup();
   assert.deepEqual(await decide(req({}, "10.0.0.1")), { action: "accept" });
-  const me = "b707d6be7fd9cc9e1aee83e81c3994156cfcf74ded5b09111930fdeeeb5a0c20";
-  assert.deepEqual(await decide(req({ pubkey: me }, US_IP)), {
-    action: "accept",
-  });
-  assert.equal(calls.passport, 0);
   const deny =
     "f1ea91eeab7988ed00e3253d5d50c66837433995348d7d97f968a0ceb81e0929";
   assert.deepEqual(await decide(req({ pubkey: deny }, "10.0.0.1")), {
@@ -164,7 +198,7 @@ test("CHAT=deny は DM・チャンネルの kind を拒否（router 経由も）
 });
 
 test("router 経由（Stream）は NIP-70 だけを見る", async () => {
-  const { decide, calls } = setup();
+  const { decide, order } = setup();
   const stream = (/** @type {object} */ event) =>
     req(event, "wss://relay.example", { sourceType: "Stream" });
   assert.deepEqual(await decide(stream({})), { action: "accept" });
@@ -179,7 +213,7 @@ test("router 経由（Stream）は NIP-70 だけを見る", async () => {
       msg: "blocked: reposts can't embed protected events",
     },
   );
-  assert.equal(calls.asn + calls.passport, 0);
+  assert.deepEqual(order, []);
 });
 
 test("直接の書き込み（IP4/IP6）の保護イベントは strfry 本体の検査に任せる", async () => {
@@ -187,8 +221,12 @@ test("直接の書き込み（IP4/IP6）の保護イベントは strfry 本体�
   assert.deepEqual(await decide(req({ tags: [["-"]] })), { action: "accept" });
 });
 
-test("lookback と想定外の type には応答しない", async () => {
+test("lookback には応答せず、想定外の type は reject", async (t) => {
+  t.mock.method(console, "error", () => {});
   const { decide } = setup();
   assert.equal(await decide(req({}, JP_IP, { type: "lookback" })), null);
-  assert.equal(await decide(req({}, JP_IP, { type: "other" })), null);
+  assert.deepEqual(await decide(req({}, JP_IP, { type: "other" })), {
+    action: "reject",
+    msg: "error: unexpected request type",
+  });
 });

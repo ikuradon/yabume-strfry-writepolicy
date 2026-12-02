@@ -109,6 +109,7 @@ const KINDS = [
 
 /** @param {Random} r */
 const makeTags = (r) => {
+  /** @type {any[][]} */
   const tags = [];
   const n = r.int(4);
   for (let i = 0; i < n; i++) {
@@ -123,7 +124,19 @@ const makeTags = (r) => {
     );
   }
   if (r.chance(0.1)) {
-    const tag = r.pick([["-"], ["-"], ["-", ""], ["-", "x"]]);
+    // 値の長さは strfry の上限（UTF-8 で 255 バイト）の前後も混ぜる
+    const tag = r.pick([
+      ["-"],
+      ["-"],
+      ["-", ""],
+      ["-", "x"],
+      ["-", "x".repeat(255)],
+      ["-", "x".repeat(256)],
+      ["-", "あ".repeat(85)],
+      ["-", "あ".repeat(86)],
+      ["-", "😀".repeat(64)],
+      ["-", 1],
+    ]);
     tags.splice(r.int(tags.length + 1), 0, tag);
   }
   return tags;

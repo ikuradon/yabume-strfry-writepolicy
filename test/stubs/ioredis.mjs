@@ -1,14 +1,34 @@
-// ioredis のスタブ。passport-<pubkey> の値を pubkey から決定的に返す（期限内・期限切れ・無し・エラー）。
+// ioredis のスタブ。passport-<pubkey> の問い合わせに、キーと問い合わせの通し番号から決定的に
+// 期限内・期限切れ・ちょうど今（境界）・1ms 前・無し・エラー・遅延（実時間で少し待つ）・応答なし
+// （strfry の期限切れになる）を返す。問い合わせのたびに偽の時計を 1ms 進める。
+// 新旧で問い合わせの位置や回数が違うと、通し番号がずれて結果が変わるので比較で見つかる。
 
+import { advance, now } from "./clock.mjs";
 import { hash } from "./hash.mjs";
+
+const SLOW_MS = Number(process.env.STUB_REDIS_SLOW_MS ?? 5);
+let calls = 0;
+
+/** @param {number} ms */
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export class Redis {
   /** @param {string} key */
   async get(key) {
-    const h = hash(key) % 5;
-    if (h === 0) return String(Date.now() + 86400000);
-    if (h === 1) return String(Date.now() - 86400000);
-    if (h === 2) throw new Error(`stub: redis error for ${key}`);
+    const n = calls++;
+    const t = now();
+    advance(1);
+    const bucket = hash(`${key}:${n}`) % 100;
+    if (bucket < 15) return String(t + 86400000); // 期限内
+    if (bucket < 25) return String(t - 86400000); // 期限切れ
+    if (bucket < 35) return String(t); // ちょうど今（旧版は問い合わせの前の時刻と比べるので期限内）
+    if (bucket < 40) return String(t - 1); // 1ms 前（期限切れ）
+    if (bucket < 45) throw new Error(`stub: redis error for ${key}`);
+    if (bucket < 48) {
+      await sleep(SLOW_MS);
+      return String(t + 86400000);
+    }
+    if (bucket < 49) return new Promise(() => {}); // 応答なし
     return null;
   }
 }

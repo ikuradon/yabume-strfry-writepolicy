@@ -11,7 +11,24 @@ export const STUBS = fileURLToPath(
 );
 
 /** probe の応答のあと、要求の応答が無いときに、遅れた応答やプロセスの終了を待つ時間（ms） */
-const SETTLE_MS = 60;
+const SETTLE_MS = 250;
+
+/** @param {string} s */
+const parseJson = (s) => {
+  try {
+    const v = JSON.parse(s);
+    return v !== null && typeof v === "object" ? v : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/** @param {string} line */
+const eventIdOf = (line) => {
+  const req = parseJson(line);
+  const event = req?.event;
+  return event !== null && typeof event === "object" ? event.id : undefined;
+};
 const TIMEOUT_MS = 5000;
 
 /**
@@ -31,6 +48,8 @@ export class PluginProcess {
     this.stubs = stubs;
     /** @type {string[]} */
     this.stderr = [];
+    /** @type {string[]} 前の要求の遅れた応答（あってはならない） */
+    this.late = [];
     this.probeCount = 0;
     /** @type {import("node:child_process").ChildProcessWithoutNullStreams | undefined} */
     this.child = undefined;
@@ -115,7 +134,17 @@ export class PluginProcess {
       if (Date.now() > deadline) throw new Error(`timeout: ${line}`);
       await this.waitLine(TIMEOUT_MS);
     }
-    const others = () => this.lines.filter((l) => !l.includes(`"probe-`));
+    // この要求の応答: id がこの要求のイベントの id か、id の無い行（エラー行）。
+    // ほかの id の行は前の要求の遅れた応答なので late に分ける（比較の側で空であることを確かめる）
+    const id = eventIdOf(line);
+    /** @param {string} l */
+    const mine = (l) => {
+      const res = parseJson(l);
+      if (res === undefined || !("id" in res)) return true;
+      return id !== undefined && res.id === id;
+    };
+    const others = () =>
+      this.lines.filter((l) => !l.includes(`"probe-`) && mine(l));
     // 応答が無いときは、遅れた応答か、例外でプロセスが落ちるのを少し待つ
     const settle = Date.now() + SETTLE_MS;
     while (probed && !this.exited && others().length === 0) {
@@ -128,6 +157,9 @@ export class PluginProcess {
     for (let i = 0; i < 3 && probed && others().length === 0; i++) {
       await new Promise((resolve) => setImmediate(resolve));
     }
+    this.late.push(
+      ...this.lines.filter((l) => !l.includes(`"probe-`) && !mine(l)),
+    );
     const result = { stdout: others(), exited: this.exited };
     this.lines = [];
     return result;
