@@ -1,12 +1,32 @@
 {
+  "name": "yabume-strfry-writepolicy",
+  "private": true,
+  "description": "やぶみ（yabu.me）の strfry 用 write policy プラグイン",
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
-    "test": "node --test"
+    "test": "node --test 'test/*.test.mjs'",
+    "test:diff": "DIFF_CASES=50000 node --test test/diff.test.mjs",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "tsc -p tsconfig.json",
+    "check": "npm run lint && npm run format:check && npm run typecheck && npm test",
+    "bench": "node bench/run.mjs"
   },
   "dependencies": {
     "@maxmind/geoip2-node": "^4.2.0",
-    "dotenv": "^16.3.1",
     "ioredis": "^5.3.2",
     "ip-cidr": "^3.1.0",
     "rate-limiter-flexible": "^5.0.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.19.4",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.1",
+    "typescript": "^7.0.2"
   }
 }
