@@ -1,0 +1,41 @@
+# yabume-strfry-writepolicy
+
+やぶみ（yabu.me）の strfry 用 write policy プラグイン（Node 24）。
+
+## 入口
+
+| ファイル                | 使う場所                                                                 | 判断                                                                                                                               |
+| ----------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `app.mjs`               | relay の `writePolicy.plugin`、router の受信（`pluginDown`）             | 拒否リスト・rate limit・ローカル IP・パスポート（Redis）・ASN・国・kind。router 経由（`sourceType: "Stream"`）は NIP-70 だけを見る |
+| `nip70.mjs`             | router の送信（`pluginUp`）、GeoIP・Redis の要らない受信（`pluginDown`） | NIP-70 だけ（保護イベントと、保護イベントを埋め込んだリポストを reject）。node_modules に依存しない                                |
+| `start-without-chat.sh` | `CHAT=deny` で `app.mjs` を動かす                                        | DM・チャンネルの kind も拒否                                                                                                       |
+
+strfry は入口のファイルの mtime が変わると自動で読み直す。本番では版ごとのディレクトリ（`releases/<rev>`）を作り、設定のコマンドが通る `current` のシンボリックリンクを付け替えて入れ替える（[docs/deploy.md](docs/deploy.md)）。
+
+## 構成
+
+- `lib/config.mjs` 設定とリスト（kind・IP・pubkey・ASN・国）
+- `lib/policy.mjs` 書き込みの判断（外部は引数で受け取る）
+- `lib/nip70.mjs` NIP-70 の検査
+- `lib/plugin-io.mjs` strfry との入出力（1 行 1 件の JSON）と監査ログ
+- `lib/geoip.mjs`・`lib/local-ip.mjs`・`lib/passport.mjs`・`lib/rate-limit.mjs` 外部（GeoLite2・ip-cidr・Redis・rate-limiter-flexible）
+- `log.mjs` 監査ログと GeoIP の失敗ログの組み立て
+- `test/legacy/` 旧実装（d4183db）の写し。新旧比較テスト用で、手を入れない
+- `scripts/` 本番への入れ方（`update-release.sh` が `build-release.sh` → `smoke.mjs` → `switch-release.sh` を順に行う。`check-config.sh`。docs/deploy.md）
+- `lib/revision.mjs` 起動時に自分の版（`REVISION`）を stderr に 1 行出す
+
+## 開発
+
+```sh
+npm ci
+npm run check      # lint・整形の確認・型チェック（tsc --checkJs）・テスト
+npm run format     # 整形
+npm run test:diff  # 新旧比較を 5 万件 × 2 で
+```
+
+ベンチマーク（GeoLite2 の .mmdb と Redis が要る）:
+
+```sh
+docker run -d --rm --name wp-bench-redis -p 127.0.0.1:16379:6379 redis:alpine
+BENCH_MAXMIND_DIR=/path/to/maxmind npm run bench
+```
