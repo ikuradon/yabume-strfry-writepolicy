@@ -5,7 +5,7 @@ import { createGeoLookup } from "../lib/geoip.mjs";
 import { createLocalIpMatcher } from "../lib/local-ip.mjs";
 import { ipAllowList } from "../lib/config.mjs";
 
-test("GeoIP の結果は IP ごとに覚えるが、見つからない IP のログは毎回積む", () => {
+test("GeoIP の結果は IP ごとに覚えるが、見つからない IP のログは毎回出す", () => {
   let calls = 0;
   const reader = {
     /** @param {string} ip */
@@ -22,21 +22,17 @@ test("GeoIP の結果は IP ごとに覚えるが、見つからない IP のロ
     report: (method, ip, message) =>
       reported.push(`${method} ${ip} ${message}`),
   });
-  /** @type {Array<() => void>} */
-  const deferred = [];
-  assert.equal(lookup("203.0.113.1", deferred).autonomousSystemNumber, 2516);
-  assert.equal(lookup("203.0.113.1", deferred).autonomousSystemNumber, 2516);
-  assert.equal(lookup("192.0.2.1", deferred), undefined);
-  assert.equal(lookup("192.0.2.1", deferred), undefined);
+  assert.equal(lookup("203.0.113.1").autonomousSystemNumber, 2516);
+  assert.equal(lookup("203.0.113.1").autonomousSystemNumber, 2516);
+  assert.equal(lookup("192.0.2.1"), undefined);
+  assert.equal(lookup("192.0.2.1"), undefined);
   assert.equal(calls, 2);
-  assert.equal(deferred.length, 2);
-  for (const log of deferred) log();
   assert.deepEqual(reported, [
     "asn 192.0.2.1 not found",
     "asn 192.0.2.1 not found",
   ]);
-  assert.throws(() => lookup("bad", []), TypeError);
-  assert.throws(() => lookup("bad", []), TypeError); // 例外は覚えない
+  assert.throws(() => lookup("bad"), TypeError);
+  assert.throws(() => lookup("bad"), TypeError); // 例外は覚えない
   assert.equal(calls, 4);
 });
 

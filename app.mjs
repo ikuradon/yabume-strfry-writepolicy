@@ -4,6 +4,7 @@
 
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import * as dotenv from "dotenv";
 import { Redis } from "ioredis";
 import { ipAllowList, rateLimitOpts } from "./lib/config.mjs";
 import { openGeoIp } from "./lib/geoip.mjs";
@@ -16,20 +17,17 @@ import { createGeoIpFailureLogger } from "./log.mjs";
 
 const appDir = dirname(fileURLToPath(import.meta.url));
 
-try {
-  process.loadEnvFile(join(appDir, ".env")); // 既にある環境変数は上書きしない
-} catch (error) {
-  if (/** @type {NodeJS.ErrnoException} */ (error).code !== "ENOENT") {
-    throw error;
-  }
-}
+dotenv.config({ path: join(appDir, ".env") }); // 既にある環境変数は上書きしない
 
 const { lookupAsn, lookupCountry } = openGeoIp(
   join(appDir, "maxmind"),
   createGeoIpFailureLogger(),
 );
 
-const redis = new Redis(/** @type {string} */ (process.env.REDIS_URL));
+// family は旧版の ioredis（5.3.2）の既定と同じ 4（IPv4）に固定する（新しい ioredis では既定が 0）
+const redis = new Redis(/** @type {string} */ (process.env.REDIS_URL), {
+  family: 4,
+});
 
 const decide = createWritePolicy({
   chatDeny: process.env.CHAT === "deny",
