@@ -209,6 +209,18 @@ $LIVE/$R/scripts/switch-release.sh $LIVE ${PREV#releases/}
 - **不正な入力に必ず応答する**。router の pluginDown は検証前のイベントを渡すので、旧版では `event: null` などで応答せず strfry を 10 秒待たせることがあった。新版は、イベントの id があれば必ず応答し（判断の途中の例外は `error: internal error` で reject。旧版はここでプロセスが落ち、strfry が同じ msg で reject していた）、id が無ければすぐに id の無いエラー行を出す（strfry は照合できずにプラグインの異常として reject し、起動し直す）。想定外の type は `error: unexpected request type` で reject。lookback（今の strfry は送らない）には旧版と同じく応答しない。
 - 実行時の依存は本番の node_modules と同じ版に固定した（ioredis 5.3.2・rate-limiter-flexible 5.0.0・dotenv 16.3.1・@maxmind/geoip2-node 4.2.0・ip-cidr 3.1.0、推移的な依存も同じ）。ioredis の family は明示的に 4（5.3.2 の既定と同じ）にした。
 
+## 性能
+
+`bench/run.mjs`（strfry と同じく 1 件ずつ応答を待つ。本物の GeoLite2 とローカルの Redis。7 割が日本の IP からの書き込み、2 割が router 経由、1 割が海外。2 万件 × 3 回の中央値）:
+
+|            | 件/秒 |    p50 |    p99 | 起動から最初の応答 |
+| ---------- | ----: | -----: | -----: | -----------------: |
+| 旧 app.mjs |   902 | 1148µs | 2990µs |              236ms |
+| 新 app.mjs |  1685 |  544µs | 1945µs |              293ms |
+| nip70.mjs  |  9759 |   81µs |  347µs |               88ms |
+
+旧版と同じく 1 件ごとに Redis に問い合わせる（判断の互換を優先）。速くなった分は、CIDR を起動時に 1 回だけ作ること（旧版は 1 件ごとに作り直して約 250µs）と、ローカル IP・GeoIP の結果を IP ごとに覚えること（国の検索は 1 件約 60µs）による。
+
 ## 既知の問題（今回は変えていない）
 
 - ローカル IP の判定に使っている ip-cidr（中の ip-address）は、IPv4 の CIDR と IPv6 のアドレス（またはその逆）を同じアドレス空間として比べる（GHSA-j6r3-76f7-8jcv）。そのため `253.0.0.0/8` の IPv4 が `fd00::/8` に、`7f00::/8`・`0a00::/8`・`c0a8::/16`・`ac10::/12` の IPv6 がそれぞれ IPv4 のローカルの範囲に含まれると判定され、無条件に accept になる。どれも予約済み・未割り当てで、インターネットからの接続元にはならないはずだが、判断を変えないため今回はそのままにしている。直すなら Node 標準の `net.BlockList` に替える（判断が変わる変更として別に入れる）。
