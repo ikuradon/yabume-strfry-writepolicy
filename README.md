@@ -10,7 +10,7 @@
 | `nip70.mjs`             | router の送信（`pluginUp`）、GeoIP・Redis の要らない受信（`pluginDown`） | NIP-70 だけ（保護イベントと、保護イベントを埋め込んだリポストを reject）。node_modules に依存しない                                |
 | `start-without-chat.sh` | `CHAT=deny` で `app.mjs` を動かす                                        | DM・チャンネルの kind も拒否                                                                                                       |
 
-strfry は入口のファイルの mtime が変わると自動で読み直す。本番への入れ方は [docs/deploy.md](docs/deploy.md)。
+strfry は入口のファイルの mtime が変わると自動で読み直す。本番では版ごとのディレクトリ（`releases/<rev>`）を作り、設定のコマンドが通る `current` のシンボリックリンクを付け替えて入れ替える（[docs/deploy.md](docs/deploy.md)）。
 
 ## 構成
 
@@ -21,6 +21,7 @@ strfry は入口のファイルの mtime が変わると自動で読み直す。
 - `lib/geoip.mjs`・`lib/local-ip.mjs`・`lib/passport.mjs`・`lib/rate-limit.mjs` 外部（GeoLite2・ip-cidr・Redis・rate-limiter-flexible）
 - `log.mjs` 監査ログと GeoIP の失敗ログの組み立て
 - `test/legacy/` 旧実装（d4183db）の写し。新旧比較テスト用で、手を入れない
+- `scripts/` 本番への入れ方（`build-release.sh`・`switch-release.sh`・`smoke.mjs`・`check-config.sh`。docs/deploy.md）
 
 ## 開発
 
