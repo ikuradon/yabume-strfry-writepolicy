@@ -11,6 +11,7 @@
 #   （releases/<rev> が見えた時点で中身は揃っている）。
 # - node_modules は既定で LIVE/node_modules をコピーする（package-lock.json の実行時の依存が LIVE と
 #   同じであることを確かめてから）。違う場合は --npm-ci で、本番のイメージの npm を使って入れる。
+# - 版のコミットを REVISION に書く（プラグインは起動時に自分の版を stderr に 1 行出す）。
 # - 入口（app.mjs・nip70.mjs・start-without-chat.sh）の mtime を今にする。strfry は入口の mtime が
 #   変わったときにプラグインを起動し直すので、切り替えたときに必ず読み直されるようにするため。
 set -euo pipefail
@@ -56,10 +57,24 @@ runtime_deps() {
 if [ "$MODE" = "--npm-ci" ]; then
   docker run --rm -v "$TMP:/w" -w /w --entrypoint npm "$IMAGE" ci --omit=dev --ignore-scripts
 else
-  if ! diff <(runtime_deps "$TMP/package-lock.json") <(runtime_deps "$LIVE/package-lock.json") >/dev/null; then
+  # 両方の一覧を、抽出の終了コードと中身（空でないこと）を確かめてから比べる
+  # （プロセス置換では抽出の失敗が diff に届かず、両方失敗すると「同じ」になってしまうため）
+  for side in new live; do
+    if [ "$side" = new ]; then lock="$TMP/package-lock.json"; else lock="$LIVE/package-lock.json"; fi
+    if ! runtime_deps "$lock" >"$TMP/.deps-$side"; then
+      echo "could not read runtime dependencies from $lock" >&2
+      exit 1
+    fi
+    if [ ! -s "$TMP/.deps-$side" ]; then
+      echo "no runtime dependencies found in $lock" >&2
+      exit 1
+    fi
+  done
+  if ! diff "$TMP/.deps-new" "$TMP/.deps-live" >/dev/null; then
     echo "runtime dependencies differ from $LIVE/package-lock.json; use --npm-ci" >&2
     exit 1
   fi
+  rm -f "$TMP/.deps-new" "$TMP/.deps-live"
   cp -a "$LIVE/node_modules" "$TMP/node_modules"
 fi
 
@@ -75,6 +90,9 @@ for f in "${ENTRIES[@]}"; do
   fi
   touch "$TMP/$f"
 done
+
+# 版（プラグインが起動時に stderr に出す。lib/revision.mjs）
+echo "$REV" >"$TMP/REVISION"
 
 chmod 755 "$TMP"
 mv -T "$TMP" "$DEST"

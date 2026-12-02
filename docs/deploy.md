@@ -37,42 +37,27 @@ cp -p config/strfry/strfry.conf          config/strfry/strfry.conf.bak-$(date +%
 cp -p config/strfry/strfry-router.config config/strfry/strfry-router.config.bak-$(date +%Y%m%d)
 ```
 
-### 1. 版を作る
+### 1–3. 版を作り、smoke テストし、current を作る
 
-`git fetch` は `.git` だけを更新し、動いているファイルには触らない。スクリプトは入れる版の中のものを使う。
-
-```sh
-git -C $LIVE fetch origin
-REV=$(git -C $LIVE rev-parse origin/main)          # 入れる版（マージ後の main）
-T=$(mktemp -d) && git -C $LIVE archive $REV scripts | tar -x -C $T
-$T/scripts/build-release.sh $LIVE $REV             # → $LIVE/releases/<rev の先頭 12 桁>
-R=releases/$(echo $REV | cut -c1-12)
-```
-
-`build-release.sh` は package-lock.json の実行時の依存が `LIVE` と同じことを確かめてから `LIVE/node_modules` をコピーする（今回の版の実行時の依存は本番の node_modules と同じ 28 個・同じ版・同じ integrity）。違えば止まるので、そのときは `--npm-ci`（本番のイメージの npm で `npm ci --omit=dev`）を付ける。
-
-### 2. 実際のコマンドで smoke テスト
-
-本番と同じイメージの使い捨てのコンテナで、`LIVE` を同じ `/writepolicy` に読み取り専用でつなぎ、**strfry と同じ起動のしかた**（`/bin/sh -c <コマンド>`。shebang `#!/usr/local/bin/node` と実行権限を含む）で動かして、1 件ずつ応答を照合する。1 件でも違えば（または 5 秒以内に応答が無ければ）そこで止まり、`SMOKE FAILED` と終了コード 1 になる（後の成功で失敗が隠れない）。Redis に届くよう compose の内部ネットワークにつなぐ（`docker compose run` は使わない。サービスの traefik のラベルが付き、本番の通信が振られうるため）。
+`git fetch` は `.git` だけを更新し、動いているファイルには触らない。スクリプトは入れる版の中のものを使う。**`scripts/update-release.sh` が「版を作る → smoke テスト → current の付け替え」を順に行い、どこかで失敗したら付け替えずに 0 以外で止まる**（貼り付けた手順の途中の失敗が後の行で隠れないよう、1 つのコマンドにしてある）。
 
 ```sh
-docker run --rm --network yabu-me_internal_network -v $LIVE:/writepolicy:ro \
-  --entrypoint node local/strfry:custom /writepolicy/$R/scripts/smoke.mjs \
-  --app /writepolicy/$R/app.mjs --nip70 /writepolicy/$R/nip70.mjs --redis
+git -C $LIVE fetch origin \
+  && REV=$(git -C $LIVE rev-parse origin/main) \
+  && T=$(mktemp -d) && git -C $LIVE archive $REV scripts | tar -x -C $T \
+  && $T/scripts/update-release.sh $LIVE $REV \
+  && R=releases/$(echo $REV | cut -c1-12) && echo "OK $R"
 ```
 
-`SMOKE OK` で終わること。照合する内容（`scripts/smoke.mjs`）:
+最後に `OK releases/<rev>` が出なければ、そこで止めて出力を見る。中身:
 
-- nip70.mjs: 保護イベント・保護イベントを埋め込んだリポストを reject、普通のイベントと値が 256 バイトの `-` タグ（strfry の PackedEvent に入らない）を accept、`event: null` にすぐエラー行
-- app.mjs: router 経由の保護イベントとリポストを reject、普通のものを accept、拒否リストの pubkey を reject、ローカル IP を accept、`event: null` にエラー行。`--redis` で国内 IP の accept、海外 IP の `blocked: Country US not allowed`、kind 7 の accept
-
-### 3. current を作る
-
-```sh
-$LIVE/$R/scripts/switch-release.sh $LIVE $REV     # current: (none) -> releases/<rev>
-```
-
-この時点ではまだどの設定も `current` を使っていないので、何も起動し直さない。
+1. **版を作る**（`build-release.sh`）: `releases/<rev>` を一時ディレクトリで完成させてから rename で出す。package-lock.json の実行時の依存の一覧を、新しい版と `LIVE` の両方について**抽出の終了コードと中身（空でないこと）を確かめてから**比べ、同じときだけ `LIVE/node_modules` をコピーする（今回の版の実行時の依存は本番の node_modules と同じ 28 個・同じ版・同じ integrity）。違えば止まるので、そのときは `update-release.sh $LIVE $REV --npm-ci`（本番のイメージの npm で `npm ci --omit=dev`）。版のコミットを `REVISION` に書く。
+2. **smoke テスト**（`smoke.mjs`）: 本番と同じイメージの使い捨てのコンテナで、`LIVE` を同じ `/writepolicy` に読み取り専用でつなぎ、**strfry と同じ起動のしかた**（`/bin/sh -c <コマンド>`。shebang `#!/usr/local/bin/node` と実行権限を含む）で動かして 1 件ずつ応答を照合する。1 件でも違えば（または 5 秒以内に応答が無ければ）そこで止まり、`SMOKE FAILED` と終了コード 1 になる。Redis に届くよう compose の内部ネットワーク（`NETWORK`、既定 `yabu-me_internal_network`）につなぐ（`docker compose run` は使わない。サービスの traefik のラベルが付き、本番の通信が振られうるため）。
+   - nip70.mjs: 保護イベント・保護イベントを埋め込んだリポストを reject、普通のイベントと値が 256 バイトの `-` タグ（strfry の PackedEvent に入らない）を accept、`event: null` にすぐエラー行
+   - Redis: app.mjs と同じ `.env`（dotenv）の `REDIS_URL` に PING して `+PONG` が返ること（パスワードがあれば AUTH）
+   - app.mjs: router 経由の保護イベントとリポストを reject、普通のものを accept、拒否リストの pubkey を reject、ローカル IP を accept、`event: null` にエラー行、国内 IP の accept、海外 IP の `blocked: Country US not allowed`、kind 7 の accept。照合の間に app.mjs が Redis のエラー（`[ioredis]`・`ECONNREFUSED`・`NOAUTH` など）を stderr に出したら失敗（Redis が落ちていてもパスポートを持たない pubkey の判断は同じになるため、応答だけでは分からない）
+   - どちらも、起動時の 1 行（`writepolicy started: <入口> rev=<コミット> dir=<実体のディレクトリ>`）の版が `REVISION` と一致すること
+3. **current を作る**（`switch-release.sh`）: 初回はまだどの設定も `current` を使っていないので、何も起動し直さない。
 
 ### 4. 設定の案を作り、反映する前に strfry で確かめる
 
@@ -112,7 +97,7 @@ $LIVE/$R/scripts/switch-release.sh $LIVE $REV     # current: (none) -> releases/
 +    pluginUp = "/writepolicy/current/nip70.mjs"
 ```
 
-- 送信（up）では strfry は `sourceType: "Stored"`・`sourceInfo: ""` を渡す。`nip70.mjs` は sourceType を問わず保護イベントだけを reject し、ほかは accept する。ログは出さない（reject は router 自身が `pluginUp blocked event ...` と出す）。`app.mjs` を up に使ってはいけない（sourceInfo が空で GeoIP が IP として読めない）。
+- 送信（up）では strfry は `sourceType: "Stored"`・`sourceInfo: ""` を渡す。`nip70.mjs` は sourceType を問わず保護イベントだけを reject し、ほかは accept する。起動時の版の 1 行のほかはログを出さない（reject は router 自身が `pluginUp blocked event ...` と出す）。`app.mjs` を up に使ってはいけない（sourceInfo が空で GeoIP が IP として読めない）。
 - プラグインは stream と向きごとに 1 プロセス（Node 1 つで RSS 約 50MB）。上の案で 5 つ増える。
 
 案を一時ファイルに作って確かめる。`check-config.sh` は、設定に書かれたプラグインのコマンドがコンテナの中で実行できるファイルかを見て、使い捨てのコンテナ（ネットワークなし・空の一時 DB）で strfry router を 5 秒動かし、両方の設定を読めて各 stream ができ、落ちないことを見る。`CONFIG OK` で終わること。
@@ -132,12 +117,16 @@ relay を先に、様子を見てから router:
 
 ```sh
 cd /srv/compose/yabu-me
-cp /tmp/strfry.conf.new config/strfry/strfry.conf
-docker compose logs --since 2m strfry-relay | grep -E 'CONFIG|Error parsing|Setting up write policy plugin|Plugin error'
-#   → "Setting up write policy plugin: /writepolicy/current/app.mjs" が出て、Plugin error が無いこと
+# relay の設定だけ新しくした組み合わせを確かめてから上書きする（CONFIG OK でなければ cp しない）
+$LIVE/$R/scripts/check-config.sh $LIVE /tmp/strfry.conf.new config/strfry/strfry-router.config \
+  && cp /tmp/strfry.conf.new config/strfry/strfry.conf
+docker compose logs --since 2m strfry-relay | grep -E 'CONFIG|Error parsing|Setting up write policy plugin|writepolicy started|Plugin error'
+#   → "Setting up write policy plugin: /writepolicy/current/app.mjs" と
+#     "writepolicy started: app.mjs rev=<REV>" が出て、Plugin error が無いこと
 
-cp /tmp/strfry-router.config.new config/strfry/strfry-router.config
-docker compose logs --since 2m strfry-router | grep -E 'Loading router config|Failed to parse|Setting up write policy plugin|Plugin error'
+$LIVE/$R/scripts/check-config.sh $LIVE config/strfry/strfry.conf /tmp/strfry-router.config.new \
+  && cp /tmp/strfry-router.config.new config/strfry/strfry-router.config
+docker compose logs --since 2m strfry-router | grep -E 'Loading router config|Failed to parse|Setting up write policy plugin|writepolicy started|Plugin error'
 #   → "Loading router config file" のあと Failed to parse が無く、各 stream の最初のイベントで
 #     "Setting up write policy plugin: /writepolicy/current/..." が出ること
 ```
@@ -146,48 +135,61 @@ Loki で監査ログ（`{"audit":"accept"`）が流れ続けていることも�
 
 ### 初回の移行を戻す
 
-戻す設定も、反映の前に同じく確かめる:
-
-```sh
-$LIVE/$R/scripts/check-config.sh $LIVE config/strfry/strfry.conf.bak-YYYYMMDD config/strfry/strfry-router.config.bak-YYYYMMDD
-```
-
-控えた設定を同じ inode に戻す（チェックアウトの旧 `app.mjs` はそのまま）:
+控えた設定を、strfry で確かめてから同じ inode に戻す（チェックアウトの旧 `app.mjs` はそのまま。`CONFIG OK` でなければ戻さない）:
 
 ```sh
 cd /srv/compose/yabu-me
-cp config/strfry/strfry-router.config.bak-YYYYMMDD config/strfry/strfry-router.config
-cp config/strfry/strfry.conf.bak-YYYYMMDD config/strfry/strfry.conf
+B=YYYYMMDD
+$LIVE/$R/scripts/check-config.sh $LIVE config/strfry/strfry.conf.bak-$B config/strfry/strfry-router.config.bak-$B \
+  && cp config/strfry/strfry-router.config.bak-$B config/strfry/strfry-router.config \
+  && cp config/strfry/strfry.conf.bak-$B config/strfry/strfry.conf
 docker compose logs --since 2m strfry-relay strfry-router | grep -E 'Loading router config|Failed to parse|Error parsing|Setting up write policy plugin'
 #   → 次のイベントで "Setting up write policy plugin: /writepolicy/app.mjs" が出る（旧版に戻った）こと
 ```
 
 ## 2 回目以降の更新
 
-設定は変えない（コマンドは `current` 経由のまま）。
+設定は変えない（コマンドは `current` 経由のまま）。smoke テストが通ったときだけ付け替わる。
 
 ```sh
-cd /srv/compose/yabu-me && LIVE=$PWD/repos/writepolicy
-git -C $LIVE fetch origin
-REV=$(git -C $LIVE rev-parse origin/main)
-PREV=$(readlink $LIVE/current)                        # 戻すときに使う
-T=$(mktemp -d) && git -C $LIVE archive $REV scripts | tar -x -C $T
-$T/scripts/build-release.sh $LIVE $REV
-R=releases/$(echo $REV | cut -c1-12)
-docker run --rm --network yabu-me_internal_network -v $LIVE:/writepolicy:ro \
-  --entrypoint node local/strfry:custom /writepolicy/$R/scripts/smoke.mjs \
-  --app /writepolicy/$R/app.mjs --nip70 /writepolicy/$R/nip70.mjs --redis   # SMOKE OK でなければ止める
-$LIVE/$R/scripts/switch-release.sh $LIVE $REV
-docker compose logs --since 2m strfry-relay strfry-router | grep -E 'Setting up write policy plugin|Plugin error'
+cd /srv/compose/yabu-me && LIVE=$PWD/repos/writepolicy \
+  && PREV=$(readlink $LIVE/current) \
+  && git -C $LIVE fetch origin \
+  && REV=$(git -C $LIVE rev-parse origin/main) \
+  && T=$(mktemp -d) && git -C $LIVE archive $REV scripts | tar -x -C $T \
+  && SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
+  && $T/scripts/update-release.sh $LIVE $REV \
+  && R=releases/$(echo $REV | cut -c1-12) && echo "OK $R (previous: $PREV)"
 ```
 
-付け替えのあと、各プラグイン（relay の 1 つと router の stream・向きごと）が次の 1 件で `Setting up write policy plugin` を出す。
+### 動いている版を確かめる
+
+付け替えのあと、各プラグイン（relay の 1 つと、router の stream・向きごと）は次の 1 件で起動し直し、strfry の `Setting up write policy plugin` に続けて、プラグイン自身が起動時に**実際に読んだ版**を 1 行出す（`lib/revision.mjs`）。
+
+```sh
+sleep 60   # 各 stream にイベントが来るのを待つ
+docker compose logs --since $SINCE strfry-relay strfry-router \
+  | grep -oE 'writepolicy started: [^ ]+ rev=[^ ]+' | sort | uniq -c
+#   → rev=$REV の行だけであること
+```
+
+付け替えと strfry の起動が重なると（strfry はプラグインを起動してから入口の mtime を記録するので、その間に付け替わると）、**前の版で動いているのに新しい版の mtime が記録され、以後読み直されない**ことがありうる。上で `$SINCE` 以降に前の版（`$PREV` のコミット）の `writepolicy started` が出ていたら、新しい版の入口の mtime を変えて全部のプラグインをもう一度読み直させる（中身は変わらない）:
+
+```sh
+touch $LIVE/$R/app.mjs $LIVE/$R/nip70.mjs \
+  && SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ) && sleep 60 \
+  && docker compose logs --since $SINCE strfry-relay strfry-router | grep -oE 'writepolicy started: [^ ]+ rev=[^ ]+' | sort | uniq -c
+```
+
+イベントが来ない stream のプラグインは起動し直さないので行が出ない。それは次のイベントで新しい版になる（mtime が違うため）。
 
 ### 戻す
 
 ```sh
 $LIVE/$R/scripts/switch-release.sh $LIVE ${PREV#releases/}
 ```
+
+戻したあとも「動いている版を確かめる」と同じく、`writepolicy started` の版が前の版になっていることを確かめる（ずれていたら前の版の入口を touch する）。
 
 古い版のディレクトリは、戻す必要が無くなってから消す（`readlink $LIVE/current` が指していないことを確かめて `rm -rf $LIVE/releases/<rev>`）。
 

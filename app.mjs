@@ -11,6 +11,7 @@ import { openGeoIp } from "./lib/geoip.mjs";
 import { createLocalIpMatcher } from "./lib/local-ip.mjs";
 import { createPassportChecker } from "./lib/passport.mjs";
 import { runPlugin } from "./lib/plugin-io.mjs";
+import { startupLine } from "./lib/revision.mjs";
 import { createWritePolicy } from "./lib/policy.mjs";
 import { createRateLimit } from "./lib/rate-limit.mjs";
 import { createGeoIpFailureLogger } from "./log.mjs";
@@ -38,4 +39,5 @@ const decide = createWritePolicy({
   lookupCountry,
 });
 
+console.error(startupLine(import.meta.url));
 runPlugin(decide, { audit: true });

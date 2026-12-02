@@ -21,7 +21,8 @@ strfry は入口のファイルの mtime が変わると自動で読み直す。
 - `lib/geoip.mjs`・`lib/local-ip.mjs`・`lib/passport.mjs`・`lib/rate-limit.mjs` 外部（GeoLite2・ip-cidr・Redis・rate-limiter-flexible）
 - `log.mjs` 監査ログと GeoIP の失敗ログの組み立て
 - `test/legacy/` 旧実装（da60e58）の写し。新旧比較テスト用で、手を入れない
-- `scripts/` 本番への入れ方（`build-release.sh`・`switch-release.sh`・`smoke.mjs`・`check-config.sh`。docs/deploy.md）
+- `scripts/` 本番への入れ方（`update-release.sh` が `build-release.sh` → `smoke.mjs` → `switch-release.sh` を順に行う。`check-config.sh`。docs/deploy.md）
+- `lib/revision.mjs` 起動時に自分の版（`REVISION`）を stderr に 1 行出す
 
 ## 開発
 
