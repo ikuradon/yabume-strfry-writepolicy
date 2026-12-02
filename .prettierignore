@@ -1,0 +1,4 @@
+node_modules/
+package-lock.json
+# 旧実装（d4183db）の写し。新旧比較のため手を入れない
+test/legacy/
