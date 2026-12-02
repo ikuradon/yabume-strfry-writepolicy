@@ -1,212 +1,214 @@
-# デプロイ手順（案）: NIP-70 の検査とリファクタリング
+# デプロイ手順（案）: 版ごとのディレクトリと current への切り替え
 
-対象: 本番 suwako の `/srv/compose/yabu-me/repos/writepolicy`（strfry の relay と router が `/writepolicy` として bind している）。
+対象: 本番 suwako の `/srv/compose/yabu-me/repos/writepolicy`（以下 `LIVE`。strfry の relay と router のコンテナが `/writepolicy` として bind している）。
 
-## 前提（strfry の挙動）
+## しくみ
 
-- strfry（relay の writePolicy、router の pluginDown / pluginUp。src/PluginEventSifter.h）は **1 件ごとにコマンドのファイルを stat し、mtime が変わっていればプラグインを止めて起動し直す**。見るのはコマンドに書かれたファイル（`/writepolicy/app.mjs` など）だけで、それが import する `lib/` などは見ない。
-  - コマンドに空白が入っていると mtime を見なくなる（`app.mjs --mode=x` のような書き方では自動で読み直されない）。router の送信用の入口を `app.mjs` の引数ではなく別ファイル `nip70.mjs` にしたのはこのため。
-- 書き換えの途中のファイル（消えている・途中まで書かれている）を読まれると、その間の要求は `error: internal error` で reject され、壊れたプラグインが起動し直しを繰り返す。`git checkout`・`git pull`・`cp` での上書きはファイルを消してから書く・切り詰めてから書くので、**入口のファイルに使ってはいけない**。
-- bind はディレクトリ単位（`./repos/writepolicy/` → `/writepolicy/`）。ディレクトリごと rename で入れ替えると、コンテナは古いディレクトリ（inode）を見たままになるので、**入れ替えはディレクトリの中のファイル単位**で行う。同じディレクトリ内の rename(2) は原子的で、読み手は古いファイルか新しいファイルのどちらかしか見ない。
-- 旧 `app.mjs` が import するのは `./log.mjs` と node_modules（dotenv・ip-cidr など）だけ。新版の `log.mjs` は同じ関数を同じ形で出す（中身は型注釈と整形だけ）ので、旧 `app.mjs` が動いている間に `log.mjs` や `lib/` を先に置いても問題ない。
-- **node_modules は入れ替えない**。新版は本番の node_modules（ioredis 5.3.2、@maxmind/geoip2-node 4.2.0、rate-limiter-flexible 5.0.0、ip-cidr 3.1.0）のままで動く（その版を入れてテストが通ることを確認済み）。新版は dotenv を使わないが、戻すときに旧版が使うので node_modules から消さない（`npm ci`・`npm prune` をしない）。
-- router の設定（`config/strfry/strfry-router.config`）は**ファイル単位の bind**（read_only）。router は inotify で変更を見て読み直す（パースに失敗したら古い設定のまま）。ファイル単位の bind なので、**rename で置き換える編集（`mv`、一部のエディタの保存）はコンテナに届かない**。同じ inode に書き込む（`cp 新しい設定 strfry-router.config`）。
+```
+LIVE/                         （git のチェックアウト。.git・maxmind・.env・node_modules はここ）
+├── releases/
+│   ├── 1a2b3c4d5e6f/         版ごとのディレクトリ。完成してから rename で現れ、以後は変えない
+│   │   ├── app.mjs nip70.mjs lib/ log.mjs ...
+│   │   ├── node_modules/     LIVE/node_modules のコピー（または npm ci）
+│   │   ├── maxmind -> ../../maxmind
+│   │   └── .env -> ../../.env
+│   └── 7f8e9d0c1b2a/
+└── current -> releases/1a2b3c4d5e6f   strfry と router の設定のコマンドはここを通す
+```
 
-## 手順
+- strfry と router の設定のコマンドは `/writepolicy/current/app.mjs`・`/writepolicy/current/nip70.mjs`。
+- **切り替えは `current` のシンボリックリンクの付け替え 1 回**（新しいリンクを作って `rename(2)` で置き換える。原子的）。
+- strfry（`src/PluginEventSifter.h` の `acceptEvent`）は 1 件ごとにコマンドのパスを `stat(2)` し、起動したときの mtime と違えばプラグインを止めて起動し直す。`stat` はシンボリックリンクをたどるので、付け替えると次の 1 件で新しい版の入口の mtime が見えて起動し直す。版を作るとき（`scripts/build-release.sh`）に入口の mtime を今にするので、`lib/` だけが変わった版でも必ず読み直される。付け替える前の版と同じ mtime なら `scripts/switch-release.sh` が touch してから付け替える。
+- プラグインは `/bin/sh -c /writepolicy/current/app.mjs` で起動し、Node は入口の実体のパス（`releases/<rev>/app.mjs`）を基準に `lib/` などを読む。版のディレクトリは作ったあと変えないので、**途中まで書き換えられた中身を読むことも、版が混ざることもない**。
+- 戻すのも `current` の付け替え 1 回。古い版のディレクトリは残しておく。
+- コマンドに空白を入れない（空白があると strfry は mtime を見ない）。
 
-以下、`LIVE=/srv/compose/yabu-me/repos/writepolicy`、入れる版のコミットを `REV`（マージ後の `origin/main` のコミット）とする。
+## 初回の移行（今の `/writepolicy/app.mjs` から）
 
-### 0. 事前確認（読むだけ）
+今は設定のコマンドが `/writepolicy/app.mjs`（チェックアウトの中のファイル）を直接指している。移行では**チェックアウトのファイルには触らず**、版のディレクトリを作って設定のコマンドを `current` 経由に替える。移行を戻すときは設定を戻すだけでよい（旧 `app.mjs` はそのまま残っている）。
+
+### 0. 事前確認と控え
 
 ```sh
 cd /srv/compose/yabu-me
 LIVE=$PWD/repos/writepolicy
-git -C $LIVE status --short          # 手元の変更が無いこと（あれば先に取り込む）
-git -C $LIVE log --oneline -1        # 今の版（例: da60e58）。戻すときに使う
-OLD=$(git -C $LIVE rev-parse HEAD)
+git -C $LIVE status --short        # 手元の変更が無いこと
+cp -p config/strfry/strfry.conf          config/strfry/strfry.conf.bak-$(date +%Y%m%d)
 cp -p config/strfry/strfry-router.config config/strfry/strfry-router.config.bak-$(date +%Y%m%d)
 ```
 
-### 1. 新しい中身を bind の外に用意する
+### 1. 版を作る
 
-`git fetch` は `.git` だけを更新し、作業ツリー（strfry が読むファイル）には触らない。
+`git fetch` は `.git` だけを更新し、動いているファイルには触らない。スクリプトは入れる版の中のものを使う。
 
 ```sh
 git -C $LIVE fetch origin
-REV=$(git -C $LIVE rev-parse origin/main)   # 入れる版
-STAGE=/srv/compose/yabu-me/repos/writepolicy.stage-${REV:0:7}
-mkdir $STAGE && git -C $LIVE archive $REV | tar -x -C $STAGE
-mkdir -p $STAGE/node_modules $STAGE/maxmind   # 手順 2 でつなぐ先（読み取り専用の中には作れないため）
+REV=$(git -C $LIVE rev-parse origin/main)          # 入れる版（マージ後の main）
+T=$(mktemp -d) && git -C $LIVE archive $REV scripts | tar -x -C $T
+$T/scripts/build-release.sh $LIVE $REV             # → $LIVE/releases/<rev の先頭 12 桁>
+R=releases/$(echo $REV | cut -c1-12)
 ```
 
-### 2. 本番のコンテナと同じ Node・同じ node_modules で確かめる
+`build-release.sh` は package-lock.json の実行時の依存が `LIVE` と同じことを確かめてから `LIVE/node_modules` をコピーする（今回の版の実行時の依存は本番の node_modules と同じ 28 個・同じ版・同じ integrity）。違えば止まるので、そのときは `--npm-ci`（本番のイメージの npm で `npm ci --omit=dev`）を付ける。
 
-本番と同じイメージ（`local/strfry:custom`）の使い捨てのコンテナで、用意した中身を読み取り専用でつないで動かす（本番のプラグインには影響しない）。`docker compose run` は使わない（サービスの traefik のラベルが付き、本番の通信がそのコンテナに振られうるため）。
+### 2. 実際のコマンドで smoke テスト
+
+本番と同じイメージの使い捨てのコンテナで、`LIVE` を同じ `/writepolicy` に読み取り専用でつなぎ、**strfry と同じ起動のしかた**（`/bin/sh -c <コマンド>`。shebang `#!/usr/local/bin/node` と実行権限を含む）で動かして、1 件ずつ応答を照合する。1 件でも違えば（または 5 秒以内に応答が無ければ）そこで止まり、`SMOKE FAILED` と終了コード 1 になる（後の成功で失敗が隠れない）。Redis に届くよう compose の内部ネットワークにつなぐ（`docker compose run` は使わない。サービスの traefik のラベルが付き、本番の通信が振られうるため）。
 
 ```sh
-docker run --rm --entrypoint sh \
-  -v $STAGE:/stage:ro -v $LIVE/node_modules:/stage/node_modules:ro -v $LIVE/maxmind:/stage/maxmind:ro \
-  local/strfry:custom -c '
-    node --version
-    cd /stage
-    printf "%s\n" \
-      "{\"type\":\"new\",\"event\":{\"id\":\"1\",\"pubkey\":\"p\",\"kind\":1,\"tags\":[[\"-\"]]},\"receivedAt\":1,\"sourceType\":\"Stream\",\"sourceInfo\":\"wss://x\"}" \
-      "{\"type\":\"new\",\"event\":{\"id\":\"2\",\"pubkey\":\"p\",\"kind\":1,\"tags\":[]},\"receivedAt\":1,\"sourceType\":\"IP4\",\"sourceInfo\":\"127.0.0.1\"}" \
-      | timeout 5 node app.mjs
-    echo "{\"type\":\"new\",\"event\":{\"id\":\"3\",\"kind\":1,\"tags\":[[\"-\"]]},\"receivedAt\":1,\"sourceType\":\"Stored\",\"sourceInfo\":\"\"}" \
-      | node nip70.mjs'
+docker run --rm --network yabu-me_internal_network -v $LIVE:/writepolicy:ro \
+  --entrypoint node local/strfry:custom /writepolicy/$R/scripts/smoke.mjs \
+  --app /writepolicy/$R/app.mjs --nip70 /writepolicy/$R/nip70.mjs --redis
 ```
 
-（`app.mjs` は Redis につながらないまま 5 秒で止まる。上の 2 件はどちらも Redis を引かない経路。）
+`SMOKE OK` で終わること。照合する内容（`scripts/smoke.mjs`）:
 
-期待する出力（Redis に届かない旨のログが stderr に混じってもよい）:
+- nip70.mjs: 保護イベント・保護イベントを埋め込んだリポストを reject、普通のイベントと値が 256 バイトの `-` タグ（strfry の PackedEvent に入らない）を accept、`event: null` にすぐエラー行
+- app.mjs: router 経由の保護イベントとリポストを reject、普通のものを accept、拒否リストの pubkey を reject、ローカル IP を accept、`event: null` にエラー行。`--redis` で国内 IP の accept、海外 IP の `blocked: Country US not allowed`、kind 7 の accept
 
-```
-{"id":"1","action":"reject","msg":"blocked: event marked as protected"}
-{"audit":"accept",...,"id":"2",...}
-{"id":"2","action":"accept"}
-{"id":"3","action":"reject","msg":"blocked: event marked as protected"}
-```
-
-### 3. ファイルを入れ替える（入口は最後に rename）
-
-`scripts/install.sh` が、ファイルを 1 つずつ同じディレクトリの一時ファイルに書いてから rename で置き換える。入口（`nip70.mjs` → `start-without-chat.sh` → `app.mjs`）は最後。中身が同じファイルは触らない（mtime を変えないので読み直しも起きない）。node_modules・maxmind・.env・.git には触らない。
+### 3. current を作る
 
 ```sh
-$STAGE/scripts/install.sh $STAGE $LIVE --dry-run   # 何が入るか見る
-$STAGE/scripts/install.sh $STAGE $LIVE
+$LIVE/$R/scripts/switch-release.sh $LIVE $REV     # current: (none) -> releases/<rev>
 ```
 
-`app.mjs` の rename の次の 1 件で、relay と router（upstream・mirror の pluginDown）のプラグインがそれぞれ新しい版で起動し直す。
+この時点ではまだどの設定も `current` を使っていないので、何も起動し直さない。
 
-（`config/strfry/strfry-no-chat.conf` のように `start-without-chat.sh` をコマンドにしている場合、strfry が見るのは `start-without-chat.sh` の mtime なので、`app.mjs` を替えても読み直されない。今の compose はこの設定を使っていないが、使うときはプラグインを起動し直す（`touch start-without-chat.sh` で mtime を変えれば読み直される）。）
+### 4. 設定の案を作り、反映する前に strfry で確かめる
 
-git の記録を合わせる（`reset --mixed` は HEAD と index だけを動かし、作業ツリーには触らない）:
+`strfry.conf`:
 
-```sh
-git -C $LIVE reset --mixed $REV
-git -C $LIVE status --short   # 空なら、置いた中身が REV と一致している
-rm -rf $STAGE
+```diff
+     writePolicy {
+         # If non-empty, path to an executable script that implements the writePolicy plugin logic
+-        plugin = "/writepolicy/app.mjs"
++        plugin = "/writepolicy/current/app.mjs"
+     }
 ```
 
-### 4. 確かめる
-
-```sh
-cd /srv/compose/yabu-me
-docker compose logs --since 5m strfry-relay strfry-router | grep -E 'Setting up write policy plugin|Plugin error|internal error'
-```
-
-- `Setting up write policy plugin: /writepolicy/app.mjs` がプラグインごとに 1 回ずつ出て、`Plugin error` が出ていないこと。
-- Loki で監査ログ（`{"audit":"accept"`）が今まで通り流れていること。
-
-### 5. router の設定に NIP-70 の検査を足す
-
-**ファイル（`nip70.mjs`）を置いてから**設定を変える（設定が先だと、プラグインを起動できずにその stream の全件が reject になる）。
-
-`config/strfry/strfry-router.config` の変更案（足すのは `pluginUp` / `pluginDown` の行だけ）:
+`strfry-router.config`（パスに `current/` を入れ、`pluginUp` / `pluginDown` の行を足す）:
 
 ```diff
    upstream {
      dir = "down"
 -    pluginDown = "/writepolicy/app.mjs"
-+    pluginDown = "/writepolicy/app.mjs"     # 変更なし。app.mjs が router 経由（Stream）の NIP-70 も見るようになった
-     ...
-   }
-
++    pluginDown = "/writepolicy/current/app.mjs"      # router 経由の NIP-70 も見る
    zap {
      dir = "down"
-+    pluginDown = "/writepolicy/nip70.mjs"   # NIP-70 だけ（GeoIP・Redis・rate limit は見ない）
-     filter = { "kinds": [9735] }
-     ...
-   }
-
++    pluginDown = "/writepolicy/current/nip70.mjs"    # NIP-70 だけ（GeoIP・Redis・rate limit は見ない）
    downstream {
      dir = "up"
-+    pluginUp = "/writepolicy/nip70.mjs"
-     ...
-   }
-
++    pluginUp = "/writepolicy/current/nip70.mjs"
    global_downstream {
      dir = "up"
-+    pluginUp = "/writepolicy/nip70.mjs"
-     filter = { "kinds": [0, 1, 3, 5, 6, 7, 1111, 9735, 10002, 30023] }
-     ...
-   }
-
++    pluginUp = "/writepolicy/current/nip70.mjs"
    mirror {
      dir = "both"
-     pluginDown = "/writepolicy/app.mjs"
-+    pluginUp = "/writepolicy/nip70.mjs"
-     ...
-   }
-
+-    pluginDown = "/writepolicy/app.mjs"
++    pluginDown = "/writepolicy/current/app.mjs"
++    pluginUp = "/writepolicy/current/nip70.mjs"
    directory {
      dir = "up"
-+    pluginUp = "/writepolicy/nip70.mjs"
-     filter = { "kinds": [0, 10002] }
-     ...
-   }
++    pluginUp = "/writepolicy/current/nip70.mjs"
 ```
 
-- 送信（up）では strfry は `sourceType: "Stored"`、`sourceInfo: ""` を渡す。`nip70.mjs` は sourceType を問わず保護イベントだけを reject し、ほかは accept する。ログ（監査ログを含む）は出さない（reject は router 自身が `pluginUp blocked event ...` とログに出す）。
-- プラグインは stream と向きごとに 1 プロセス（Node 1 つで RSS 約 50MB）。上の案で 5 つ増える。1 件の処理は 0.1ms 程度（下の「性能」）。
-- `app.mjs` を up に使ってはいけない（sourceInfo が空で GeoIP が例外を投げ、プロセスが落ちる。旧版から同じ）。
+- 送信（up）では strfry は `sourceType: "Stored"`・`sourceInfo: ""` を渡す。`nip70.mjs` は sourceType を問わず保護イベントだけを reject し、ほかは accept する。ログは出さない（reject は router 自身が `pluginUp blocked event ...` と出す）。`app.mjs` を up に使ってはいけない（sourceInfo が空で GeoIP が IP として読めない）。
+- プラグインは stream と向きごとに 1 プロセス（Node 1 つで RSS 約 50MB）。上の案で 5 つ増える。
 
-反映（同じ inode に書く）:
+案を一時ファイルに作って確かめる。`check-config.sh` は、設定に書かれたプラグインのコマンドがコンテナの中で実行できるファイルかを見て、使い捨てのコンテナ（ネットワークなし・空の一時 DB）で strfry router を 5 秒動かし、両方の設定を読めて各 stream ができ、落ちないことを見る。`CONFIG OK` で終わること。
 
 ```sh
 cd /srv/compose/yabu-me/config/strfry
-cp strfry-router.config /tmp/strfry-router.config.new
-vi /tmp/strfry-router.config.new                      # 上の変更を入れる
-cp /tmp/strfry-router.config.new strfry-router.config # 上書き（inode はそのまま）
-docker compose -f /srv/compose/yabu-me/compose.yaml logs --since 1m strfry-router | grep -E 'Loading router config|Failed to parse|Setting up'
+cp strfry.conf /tmp/strfry.conf.new && vi /tmp/strfry.conf.new
+cp strfry-router.config /tmp/strfry-router.config.new && vi /tmp/strfry-router.config.new
+$LIVE/$R/scripts/check-config.sh $LIVE /tmp/strfry.conf.new /tmp/strfry-router.config.new
 ```
 
-`Loading router config file` のあとに `Failed to parse` が出ていなければ反映済み（各 stream のプラグインは次のイベントで起動する）。読み直されない場合は `docker compose restart strfry-router`。
+### 5. 反映する
 
-## 戻し方
+設定のファイルは**ファイル単位の bind**（read_only）。rename で置き換える編集（`mv`、エディタの保存のしかたによる）はコンテナに届かないので、**同じ inode に上書きする**（`cp 新 旧`）。relay と router は inotify で変更を見て読み直す（読めなければ前の設定のまま `Error parsing config file, continuing with previous config` / `Failed to parse router config` を出す）。コマンドが変わったプラグインは、次の 1 件で新しいコマンドで起動し直す。
 
-1. router の設定を戻す（**先に**。`nip70.mjs` を消すのはこのあと）:
-   ```sh
-   cd /srv/compose/yabu-me/config/strfry
-   cp strfry-router.config.bak-YYYYMMDD strfry-router.config   # 上書き（inode はそのまま）
-   ```
-2. 旧版のファイルを同じ方法で入れる（旧 `app.mjs` は `lib/` を使わないので、入口の rename だけで旧版に戻る）:
-   ```sh
-   STAGE=/srv/compose/yabu-me/repos/writepolicy.stage-old
-   mkdir $STAGE && git -C $LIVE archive $OLD | tar -x -C $STAGE
-   # 旧版には scripts/install.sh が無いので、新版のものを使う（入れる中身は STAGE の旧版）
-   $LIVE/scripts/install.sh $STAGE $LIVE
-   git -C $LIVE reset --mixed $OLD
-   ```
-3. 旧版で動いていることを確かめてから、新版にだけあるファイルを消す（どの入口からも読まれていない）:
-   ```sh
-   git -C $LIVE status --short   # ?? で出る lib/ nip70.mjs scripts/ docs/ bench/ 設定ファイルなど
-   git -C $LIVE clean -n         # 消えるものを確認してから -f
-   rm -rf $STAGE
-   ```
+relay を先に、様子を見てから router:
 
-node_modules は触っていないので、戻すときも何もしない。
+```sh
+cd /srv/compose/yabu-me
+cp /tmp/strfry.conf.new config/strfry/strfry.conf
+docker compose logs --since 2m strfry-relay | grep -E 'CONFIG|Error parsing|Setting up write policy plugin|Plugin error'
+#   → "Setting up write policy plugin: /writepolicy/current/app.mjs" が出て、Plugin error が無いこと
+
+cp /tmp/strfry-router.config.new config/strfry/strfry-router.config
+docker compose logs --since 2m strfry-router | grep -E 'Loading router config|Failed to parse|Setting up write policy plugin|Plugin error'
+#   → "Loading router config file" のあと Failed to parse が無く、各 stream の最初のイベントで
+#     "Setting up write policy plugin: /writepolicy/current/..." が出ること
+```
+
+Loki で監査ログ（`{"audit":"accept"`）が流れ続けていることも見る。
+
+### 初回の移行を戻す
+
+戻す設定も、反映の前に同じく確かめる:
+
+```sh
+$LIVE/$R/scripts/check-config.sh $LIVE config/strfry/strfry.conf.bak-YYYYMMDD config/strfry/strfry-router.config.bak-YYYYMMDD
+```
+
+控えた設定を同じ inode に戻す（チェックアウトの旧 `app.mjs` はそのまま）:
+
+```sh
+cd /srv/compose/yabu-me
+cp config/strfry/strfry-router.config.bak-YYYYMMDD config/strfry/strfry-router.config
+cp config/strfry/strfry.conf.bak-YYYYMMDD config/strfry/strfry.conf
+docker compose logs --since 2m strfry-relay strfry-router | grep -E 'Loading router config|Failed to parse|Error parsing|Setting up write policy plugin'
+#   → 次のイベントで "Setting up write policy plugin: /writepolicy/app.mjs" が出る（旧版に戻った）こと
+```
+
+## 2 回目以降の更新
+
+設定は変えない（コマンドは `current` 経由のまま）。
+
+```sh
+cd /srv/compose/yabu-me && LIVE=$PWD/repos/writepolicy
+git -C $LIVE fetch origin
+REV=$(git -C $LIVE rev-parse origin/main)
+PREV=$(readlink $LIVE/current)                        # 戻すときに使う
+T=$(mktemp -d) && git -C $LIVE archive $REV scripts | tar -x -C $T
+$T/scripts/build-release.sh $LIVE $REV
+R=releases/$(echo $REV | cut -c1-12)
+docker run --rm --network yabu-me_internal_network -v $LIVE:/writepolicy:ro \
+  --entrypoint node local/strfry:custom /writepolicy/$R/scripts/smoke.mjs \
+  --app /writepolicy/$R/app.mjs --nip70 /writepolicy/$R/nip70.mjs --redis   # SMOKE OK でなければ止める
+$LIVE/$R/scripts/switch-release.sh $LIVE $REV
+docker compose logs --since 2m strfry-relay strfry-router | grep -E 'Setting up write policy plugin|Plugin error'
+```
+
+付け替えのあと、各プラグイン（relay の 1 つと router の stream・向きごと）が次の 1 件で `Setting up write policy plugin` を出す。
+
+### 戻す
+
+```sh
+$LIVE/$R/scripts/switch-release.sh $LIVE ${PREV#releases/}
+```
+
+古い版のディレクトリは、戻す必要が無くなってから消す（`readlink $LIVE/current` が指していないことを確かめて `rm -rf $LIVE/releases/<rev>`）。
+
+## 確認したこと
+
+- strfry のソース（本番の fork 177497d と同じ内容）: `PluginEventSifter.h` は `stat(pluginCmd)` で mtime を比べる（`lstat` ではない）。router の pluginUp は `EventSourceType::Stored`・`sourceInfo ""`、pluginDown は `Stream`・相手の URL。relay（`cmd_relay.cpp`）と router（`cmd_router.cpp`）は設定ファイルの変更を inotify で見て読み直し、読めなければ前の設定のまま動く。
+- ローカルでビルドした strfry（同じ Dockerfile、上流の 4cd3cf6）の router を動かし、pluginUp を `current` 経由にして、`current` の付け替えでプラグインが起動し直すこと（`lib/` だけ違う版への付け替えを含む）と、`check-config.sh` が正しい設定を通し、壊れた設定・存在しないコマンドを止めることを確かめた。
+- `scripts/smoke.mjs` を `node:24`（本番のイメージと同じく `/usr/local/bin/node`）のコンテナで、版のディレクトリの入口に対して実行した。
 
 ## 変更点（判断への影響）
 
-- **router 経由（sourceType=Stream）で受け取る保護イベントを reject**: `["-"]` タグ（値付きも）があれば `blocked: event marked as protected`、kind 6 / 16 の content に保護イベントが埋め込まれていれば `blocked: reposts can't embed protected events`（どちらも strfry の relay と同じ文言、同じ順序）。埋め込みの判定は strfry と同じ「content に `["-"]` を含む」に加えて、整形された JSON（空白入り）も content を JSON として読んで見る。直接の書き込み（IP4 / IP6）は今まで通り strfry 本体の検査に任せ、プラグインでは見ない。
-- **それ以外の判断（accept / reject と msg）・stdout の応答・監査ログの行は変えていない**。旧版（`test/legacy/`、da60e58 の写し）と依存をスタブにした上で同じ入力を流す比較テスト（`test/diff.test.mjs`）で確認している。
-- stderr の運用ログの違い: Redis の問い合わせを必要なときだけにしたので、Redis が落ちているときのエラーログは拒否になる要求のときだけ出る（旧版は国内からの書き込みでも毎回出ていた）。GeoIP の失敗ログは旧版と同じ。
-- 設定・リストは `lib/config.mjs` に移した（中身は同じ）。`.env` の読み込みは dotenv から Node 標準の `process.loadEnvFile` に替えた（既にある環境変数を上書きしない点も同じ）。
+- **router 経由（sourceType=Stream）で受け取る保護イベントを reject**。strfry の relay の検査と同じ判定・同じ msg・同じ順序:
+  1. kind 6 / 16 で content に `["-"]` という文字列を含む → `blocked: reposts can't embed protected events`（文字列検索だけ。整形された JSON や値付きの `["-","x"]` の埋め込みは該当しない）
+  2. 名前が `-` のタグがあり、その値（2 番目の要素、無ければ ""）が UTF-8 で 255 バイト以下 → `blocked: event marked as protected`（strfry の PackedEvent に入るタグと同じ条件）
 
-## 性能
+  直接の書き込み（IP4 / IP6）は今まで通り strfry 本体の検査に任せる。
 
-`bench/run.mjs`（strfry と同じく 1 件ずつ応答を待つ。本物の GeoLite2 とローカルの Redis。7 割が日本の IP からの書き込み、2 割が router 経由、1 割が海外。2 万件 × 3 回の中央値）:
-
-|            | 件/秒 |    p50 |    p99 | 起動から最初の応答 |
-| ---------- | ----: | -----: | -----: | -----------------: |
-| 旧 app.mjs |   902 | 1131µs | 2862µs |              232ms |
-| 新 app.mjs |  4112 |  126µs | 1277µs |              228ms |
-| nip70.mjs  | 10849 |   78µs |  261µs |               66ms |
-
-主な理由: 1 件ごとの CIDR の作り直し（約 250µs）をやめて起動時に 1 回にし、IP ごとに結果を覚える／Redis（パスポート）の問い合わせを、結果が変わりうるとき（拒否になるとき）だけにする／GeoIP の検索結果を IP ごとに覚える（国の検索は 1 件約 60µs）。
+- **それ以外の判断と順序は旧版と同じ**。パスポート（Redis）の問い合わせの位置と時刻の取り方も旧版のまま（Redis が遅ければ応答も遅れ、strfry の期限切れで reject になるのも同じ）。監査ログの行も同じ。
+- **不正な入力に必ず応答する**。router の pluginDown は検証前のイベントを渡すので、旧版では `event: null` などで応答せず strfry を 10 秒待たせることがあった。新版は、イベントの id があれば必ず応答し（判断の途中の例外は `error: internal error` で reject。旧版はここでプロセスが落ち、strfry が同じ msg で reject していた）、id が無ければすぐに id の無いエラー行を出す（strfry は照合できずにプラグインの異常として reject し、起動し直す）。想定外の type は `error: unexpected request type` で reject。lookback（今の strfry は送らない）には旧版と同じく応答しない。
+- 実行時の依存は本番の node_modules と同じ版に固定した（ioredis 5.3.2・rate-limiter-flexible 5.0.0・dotenv 16.3.1・@maxmind/geoip2-node 4.2.0・ip-cidr 3.1.0、推移的な依存も同じ）。ioredis の family は明示的に 4（5.3.2 の既定と同じ）にした。
 
 ## 既知の問題（今回は変えていない）
 
-- ローカル IP の判定に使っている ip-cidr（中の ip-address）は、IPv4 の CIDR と IPv6 のアドレス（またはその逆）を同じアドレス空間として比べる（GHSA-j6r3-76f7-8jcv）。そのため `253.0.0.0/8` の IPv4 が `fd00::/8` に、`7f00::/8`・`0a00::/8`・`c0a8::/16`・`ac10::/12` の IPv6 がそれぞれ IPv4 のローカルの範囲に含まれると判定され、無条件に accept になる。どれも予約済み・未割り当てで、インターネットからの接続元にはならないはずだが、判断を変えないため今回はそのままにしている。直すなら Node 標準の `net.BlockList` に替える（判断が変わる変更として別に入れる）。`npm audit` の ip-address の指摘（修正版なし）も同じ依存。
+- ローカル IP の判定に使っている ip-cidr（中の ip-address）は、IPv4 の CIDR と IPv6 のアドレス（またはその逆）を同じアドレス空間として比べる（GHSA-j6r3-76f7-8jcv）。そのため `253.0.0.0/8` の IPv4 が `fd00::/8` に、`7f00::/8`・`0a00::/8`・`c0a8::/16`・`ac10::/12` の IPv6 がそれぞれ IPv4 のローカルの範囲に含まれると判定され、無条件に accept になる。どれも予約済み・未割り当てで、インターネットからの接続元にはならないはずだが、判断を変えないため今回はそのままにしている。直すなら Node 標準の `net.BlockList` に替える（判断が変わる変更として別に入れる）。
