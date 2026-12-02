@@ -127,3 +127,42 @@ for (const entry of ["app.mjs", "nip70.mjs"]) {
     }
   });
 }
+
+test("判断の途中の例外のあとも rate limit の状態を保つ（旧版はプロセスが落ちて失っていた）", async () => {
+  const { createWritePolicy } = await import("../lib/policy.mjs");
+  const { createRateLimit } = await import("../lib/rate-limit.mjs");
+  const decide = createWritePolicy({
+    chatDeny: false,
+    isRateLimited: createRateLimit({ points: 3, duration: 60 }),
+    isLocalIp: (ip) => ip === "127.0.0.1",
+    isPassportHolder: async () => false,
+    lookupAsn: () => {
+      throw new Error("invalid ip");
+    },
+    lookupCountry: () => undefined,
+  });
+  /** @param {string} id @param {string} ip */
+  const line = (id, ip) =>
+    JSON.stringify({
+      type: "new",
+      event: { id, pubkey: "p", kind: 1 },
+      receivedAt: 1,
+      sourceType: "IP4",
+      sourceInfo: ip,
+    });
+  const out = async (/** @type {string} */ l) => (await run(l, decide)).out;
+  assert.deepEqual(await out(line("1", "127.0.0.1")), [
+    '{"id":"1","action":"accept"}\n',
+  ]);
+  assert.deepEqual(await out(line("2", "127.0.0.1")), [
+    '{"id":"2","action":"accept"}\n',
+  ]);
+  // 3 件目は GeoIP で例外 → error: internal error（rate limit の 1 点は使っている）
+  assert.deepEqual(await out(line("3", "bad")), [
+    '{"id":"3","action":"reject","msg":"error: internal error"}\n',
+  ]);
+  // 旧版ならここでプロセスが起動し直して rate limit が空になり accept になっていた
+  assert.deepEqual(await out(line("4", "127.0.0.1")), [
+    '{"id":"4","action":"reject","msg":"blocked: pubkey p is rate limited. Please slow down."}\n',
+  ]);
+});

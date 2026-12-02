@@ -26,7 +26,7 @@ const ev = (/** @type {string} */ id, /** @type {object} */ fields = {}) => ({
   ...fields,
 });
 
-test("nip70.mjs は保護イベントだけを reject し、ほかは accept する（ログは出さない）", async () => {
+test("nip70.mjs は保護イベントだけを reject し、ほかは accept する（起動時の版の 1 行のほかはログを出さない）", async () => {
   const p = new PluginProcess("nip70.mjs", { stubs: false });
   try {
     const out = async (/** @type {string} */ line) =>
@@ -68,8 +68,10 @@ test("nip70.mjs は保護イベントだけを reject し、ほかは accept す
   } finally {
     await p.stop();
   }
-  assert.deepEqual(
-    p.stderr.filter((l) => !l.includes("probe")),
-    [],
+  // 起動時の版の 1 行だけ（判断のログは出さない）
+  assert.equal(p.stderr.length, 1, p.stderr.join("\n"));
+  assert.match(
+    p.stderr[0],
+    /^writepolicy started: nip70\.mjs rev=unknown dir=\/.+$/,
   );
 });

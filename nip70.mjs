@@ -5,6 +5,9 @@
 
 import { nip70Violation } from "./lib/nip70.mjs";
 import { runPlugin } from "./lib/plugin-io.mjs";
+import { startupLine } from "./lib/revision.mjs";
+
+console.error(startupLine(import.meta.url));
 
 runPlugin((req) => {
   const msg = nip70Violation(req.event);
