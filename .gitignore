@@ -3,3 +3,7 @@ node_modules
 *.mmdb
 .env
 *.lock
+# 版ごとのディレクトリと、今の版を指すシンボリックリンク（docs/deploy.md）
+/releases/
+/current
+/.current.new
