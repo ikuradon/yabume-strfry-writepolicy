@@ -1,19 +1,29 @@
 // 新旧比較: 旧実装（d4183db の app.mjs をそのまま test/legacy に置いたもの）と新実装に、
 // 外部依存をスタブにした同じ入力を 1 件ずつ流し、stdout の応答と監査ログ・GeoIP の失敗ログが
 // 一致することを確かめる。スタブの Redis は偽の時計を進め、遅延・応答なし・エラー・期限の境界の値を返す
-// （test/stubs/ioredis.mjs）。違ってよいのは次の 2 つだけ:
+// （test/stubs/ioredis.mjs）。違ってよいのは次の 3 つだけ:
 //   - NIP-70 の追加分（sourceType=Stream の保護イベントを reject）
 //   - 旧実装が応答せずに終わっていた・落ちていた不正な入力に、新実装はすぐ応答する
 //     （id があれば reject、id が無ければ id の無いエラー行。lib/plugin-io.mjs）
+//   - 旧実装が Redis の応答を待ったまま応答しなかった要求のうち、結果がパスポートによらないもの
+//     （新実装は Redis を引かずに accept する。lib/policy.mjs の canAcceptWithoutPassport）
 //
 // 件数は DIFF_CASES（既定 6000 件 × CHAT の有無 2 通り）、シードは DIFF_SEED で変えられる。
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import {
+  asnAllowList,
+  asnDenyList,
+  countryAllowList,
+  kindAllowList,
+  pubkeyAllowList,
+} from "../lib/config.mjs";
 import { MSG_PROTECTED, MSG_REPOST_EMBEDS_PROTECTED } from "../lib/nip70.mjs";
 import { MSG_INTERNAL_ERROR, MSG_INVALID_REQUEST } from "../lib/plugin-io.mjs";
 import { generateCases } from "./support/cases.mjs";
 import { PluginProcess } from "./support/plugin-process.mjs";
+import { AddressNotFoundError, Reader } from "./stubs/geoip2-node.mjs";
 
 const CASES = Number(process.env.DIFF_CASES ?? 6000);
 const SEED = Number(process.env.DIFF_SEED ?? 20261202);
@@ -41,6 +51,42 @@ const strfryNip70 = (event) => {
     if (Buffer.byteLength(val, "utf8") <= 255) return MSG_PROTECTED;
   }
   return null;
+};
+
+const stubGeoIp = Reader.openBuffer();
+
+/**
+ * スタブの GeoIP で引く。見つからなければ null、IP として読めなければ undefined。
+ * @param {"asn" | "country"} method
+ * @param {string} ip
+ * @returns {any}
+ */
+const stubLookup = (method, ip) => {
+  try {
+    return stubGeoIp[method](ip);
+  } catch (error) {
+    return error instanceof AddressNotFoundError ? null : undefined;
+  }
+};
+
+/**
+ * パスポートの段階に来た要求について、パスポートが無くても（GeoIP の失敗ログも出さずに）accept に
+ * なるか。lib/policy.mjs とは別に、旧実装のパスポートの後の段階をそのまま書いたもの。
+ * @param {any} req
+ */
+const acceptsWithoutPassport = (req) => {
+  const { event, sourceInfo: ip } = req;
+  if (pubkeyAllowList[event.pubkey]) return true;
+  const asn = stubLookup("asn", ip);
+  if (asn === null || asn === undefined) return false;
+  const asnNumber = asn.autonomousSystemNumber;
+  if (asnDenyList[asnNumber]) return false;
+  if (kindAllowList[event.kind]) return true;
+  if (20000 <= event.kind && event.kind < 30000) return true;
+  if (asnAllowList[asnNumber]) return true;
+  const country = stubLookup("country", ip);
+  if (country === null || country === undefined) return false;
+  return Boolean(countryAllowList[country.country?.isoCode]);
 };
 
 /** @param {string} line */
@@ -83,6 +129,13 @@ const expectedResponse = (line, old) => {
         kind: "type",
       };
     }
+    if (req.type === "new" && acceptsWithoutPassport(req)) {
+      // 旧実装は Redis の応答を待ったまま。新実装は Redis を引かずに accept する
+      return {
+        out: [JSON.stringify({ id, action: "accept" })],
+        kind: "noRedis",
+      };
+    }
     return { out: [], kind: "same" }; // lookback、Redis が応答しない
   }
   const res = parse(old.stdout[0]);
@@ -110,6 +163,8 @@ for (const chat of [undefined, "deny"]) {
     const lines = generateCases(SEED + (chat ? 1 : 0), CASES);
     /** @type {Set<string>} */
     const nip70Rejected = new Set();
+    /** @type {Set<string>} 旧実装が応答せず、新実装が accept した要求（新実装だけ監査ログが出る） */
+    const acceptedWithoutRedis = new Set();
     /** @type {Record<string, number>} */
     const stats = { accept: 0, reject: 0, none: 0, legacyCrashed: 0 };
     try {
@@ -128,6 +183,9 @@ for (const chat of [undefined, "deny"]) {
         stats[expected.kind] = (stats[expected.kind] ?? 0) + 1;
         if (expected.kind === "nip70") {
           nip70Rejected.add(JSON.parse(line).event.id);
+        }
+        if (expected.kind === "noRedis") {
+          acceptedWithoutRedis.add(JSON.parse(line).event.id);
         }
         if (a.exited) {
           // 旧実装は落ちて状態（rate limit など）を失うので、新実装も起動し直して揃える
@@ -151,7 +209,15 @@ for (const chat of [undefined, "deny"]) {
           !(l.startsWith('{"audit":') && nip70Rejected.has(JSON.parse(l).id)),
       );
     const currentLogs = current.stderr.filter(isComparedStderr);
-    assert.deepEqual(currentLogs, legacyLogs);
+    const onlyCurrent = currentLogs.filter(
+      (l) =>
+        l.startsWith('{"audit":') && acceptedWithoutRedis.has(JSON.parse(l).id),
+    );
+    assert.deepEqual(
+      currentLogs.filter((l) => !onlyCurrent.includes(l)),
+      legacyLogs,
+    );
+    assert.ok(onlyCurrent.length <= acceptedWithoutRedis.size);
     const audits = currentLogs.filter((l) => l.startsWith('{"audit":')).length;
     const geoIpLogs = currentLogs.length - audits;
     console.log(
@@ -163,7 +229,7 @@ for (const chat of [undefined, "deny"]) {
         geoIpLogs,
       }),
     );
-    for (const kind of ["nip70", "internal", "invalid", "type"]) {
+    for (const kind of ["nip70", "internal", "invalid", "type", "noRedis"]) {
       assert.ok(stats[kind] > 0, kind);
     }
     assert.ok(stats.accept > 0 && stats.reject > 0 && stats.none > 0);

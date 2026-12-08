@@ -41,6 +41,17 @@ const setup = ({
       if (ip === UNKNOWN_IP) return undefined;
       return { country: { isoCode: ip === JP_IP ? "JP" : "US" } };
     },
+    peekAsn: (ip) => {
+      order.push("peekAsn");
+      if (ip === "bad") throw new Error("invalid ip");
+      if (ip === UNKNOWN_IP) return undefined;
+      return { autonomousSystemNumber: ip === AWS_IP ? 16509 : 2516 };
+    },
+    peekCountry: (ip) => {
+      order.push("peekCountry");
+      if (ip === UNKNOWN_IP) return undefined;
+      return { country: { isoCode: ip === JP_IP ? "JP" : "US" } };
+    },
   });
   return { decide, order };
 };
@@ -61,19 +72,33 @@ const req = (/** @type {object} */ event, sourceInfo = JP_IP, extra = {}) => ({
   ...extra,
 });
 
-test("段階の順序は旧実装と同じ（rate limit → ローカル → パスポート → ASN → 国）", async () => {
+test("結果がパスポートで変わるときは、旧実装と同じ順（rate limit → ローカル → パスポート → ASN → 国）で判断する", async () => {
   const { decide, order } = setup();
-  assert.deepEqual(await decide(req({})), { action: "accept" });
-  assert.deepEqual(order, ["rate", "local", "passport", "asn", "country"]);
+  assert.deepEqual(await decide(req({}, US_IP)), {
+    action: "reject",
+    msg: "blocked: Country US not allowed",
+  });
+  assert.deepEqual(order, [
+    "rate",
+    "local",
+    "peekAsn",
+    "peekCountry",
+    "passport",
+    "asn",
+    "country",
+  ]);
 });
 
-test("パスポートは許可リストの pubkey や国内からでも必ず問い合わせる（旧実装と同じ）", async () => {
+test("パスポートが無くても accept になるとき（国内・許可リストの pubkey）は Redis に問い合わせない", async () => {
   const me = "b707d6be7fd9cc9e1aee83e81c3994156cfcf74ded5b09111930fdeeeb5a0c20";
   const { decide, order } = setup();
   assert.deepEqual(await decide(req({ pubkey: me }, US_IP)), {
     action: "accept",
   });
-  assert.deepEqual(order, ["rate", "local", "passport"]);
+  assert.deepEqual(order, ["rate", "local"]);
+  order.length = 0;
+  assert.deepEqual(await decide(req({})), { action: "accept" });
+  assert.deepEqual(order, ["rate", "local", "peekAsn", "peekCountry"]);
 });
 
 test("パスポートを持てば ASN・国を見ずに accept、持たなければ拒否", async () => {
@@ -97,16 +122,33 @@ test("パスポートを持てば ASN・国を見ずに accept、持たなけれ
   await assert.rejects(off.decide(req({}, "bad")), /invalid ip/);
 });
 
-test("kind の許可リストと一時イベントは国を見ずに accept", async () => {
+test("kind の許可リストと一時イベントは国もパスポートも見ずに accept", async () => {
   const { decide, order } = setup();
   assert.deepEqual(await decide(req({ kind: 7 }, US_IP)), { action: "accept" });
   assert.deepEqual(await decide(req({ kind: 22242 }, US_IP)), {
     action: "accept",
   });
-  assert.ok(!order.includes("country"));
+  assert.ok(!order.includes("country") && !order.includes("peekCountry"));
+  assert.ok(!order.includes("passport"));
 });
 
-test("Redis が応答しなければ応答も返さない（旧実装と同じく strfry の期限切れで reject になる）", async () => {
+test("ASN で拒否される IP や GeoIP で見つからない IP からの一時イベントは、パスポートを問い合わせる", async () => {
+  const { decide, order } = setup();
+  assert.deepEqual(await decide(req({ kind: 22242 }, AWS_IP)), {
+    action: "reject",
+    msg: "blocked: ASN 16509 not allowed",
+  });
+  assert.deepEqual(order, ["rate", "local", "peekAsn", "passport", "asn"]);
+  order.length = 0;
+  assert.deepEqual(await decide(req({ kind: 22242 }, UNKNOWN_IP)), {
+    action: "accept",
+  });
+  assert.deepEqual(order, ["rate", "local", "peekAsn", "passport", "asn"]);
+});
+
+test("結果がパスポートで変わるとき、Redis が応答しなければ応答も返さない（旧実装と同じく strfry の期限切れで reject になる）", async () => {
+  const asn = () => ({ autonomousSystemNumber: 2516 });
+  const country = () => ({ country: { isoCode: "US" } });
   const decide = createWritePolicy({
     chatDeny: false,
     isRateLimited: async () => false,
@@ -114,14 +156,20 @@ test("Redis が応答しなければ応答も返さない（旧実装と同じ�
     isPassportHolder: createPassportChecker({
       get: () => new Promise(() => {}),
     }),
-    lookupAsn: () => ({ autonomousSystemNumber: 2516 }),
-    lookupCountry: () => ({ country: { isoCode: "JP" } }),
+    lookupAsn: asn,
+    lookupCountry: country,
+    peekAsn: asn,
+    peekCountry: country,
   });
-  const result = await Promise.race([
-    decide(req({ kind: 7 })),
-    new Promise((resolve) => setTimeout(() => resolve("pending"), 50)),
-  ]);
-  assert.equal(result, "pending");
+  /** @param {object} event */
+  const race = (event) =>
+    Promise.race([
+      decide(req(event, US_IP)),
+      new Promise((resolve) => setTimeout(() => resolve("pending"), 50)),
+    ]);
+  assert.equal(await race({ kind: 1 }), "pending");
+  // 結果がパスポートによらないなら Redis を待たない
+  assert.deepEqual(await race({ kind: 7 }), { action: "accept" });
 });
 
 test("パスポートの期限は問い合わせの前の時刻と比べる（境界のちょうど今は期限内）", async (t) => {

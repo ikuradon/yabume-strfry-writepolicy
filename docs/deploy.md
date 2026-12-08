@@ -207,7 +207,8 @@ $LIVE/$R/scripts/switch-release.sh $LIVE ${PREV#releases/}
 
   直接の書き込み（IP4 / IP6）は今まで通り strfry 本体の検査に任せる。
 
-- **それ以外の判断と順序は旧版と同じ**。パスポート（Redis）の問い合わせの位置と時刻の取り方も旧版のまま（Redis が遅ければ応答も遅れ、strfry の期限切れで reject になるのも同じ）。監査ログの行も同じ。
+- **それ以外の判断は旧版と同じ**。監査ログの行と GeoIP の失敗ログも同じ。
+- **結果がパスポートによらない書き込みでは Redis に問い合わせない**（判断は変わらない）。パスポートの後の段階（pubkey の許可リスト・ASN・kind・国）だけで accept になる書き込み（許可リストの pubkey、拒否されない ASN からの一時イベント・許可リストの kind、国内からの書き込み）は、パスポートの有無によらず accept なので、Redis を引かずに accept する。GeoIP で見つからない IP（旧版ではパスポートが無いときだけ失敗のログが出る）や IP として読めない接続元も、結果やログがパスポートで変わるので旧版と同じ順で判断する。Redis に問い合わせるときの位置と時刻の取り方は旧版のまま（Redis が遅ければ応答も遅れ、strfry の期限切れで reject になるのも同じ）。旧版との違いは、Redis が遅い・応答しないときに、結果がパスポートによらない書き込みは待たずに accept になること（旧版は strfry の期限切れで reject）。
 - **不正な入力に必ず応答する**。router の pluginDown は検証前のイベントを渡すので、旧版では `event: null` などで応答せず strfry を 10 秒待たせることがあった。新版は、イベントの id があれば必ず応答し（判断の途中の例外は `error: internal error` で reject。旧版はここでプロセスが落ち、strfry が同じ msg で reject していた）、id が無ければすぐに id の無いエラー行を出す（strfry は照合できずにプラグインの異常として reject し、起動し直す）。想定外の type は `error: unexpected request type` で reject。lookback（今の strfry は送らない）には旧版と同じく応答しない。
 - 実行時の依存は本番の node_modules と同じ版に固定した（ioredis 5.3.2・rate-limiter-flexible 5.0.0・dotenv 16.3.1・@maxmind/geoip2-node 4.2.0・ip-cidr 3.1.0、推移的な依存も同じ）。ioredis の family は明示的に 4（5.3.2 の既定と同じ）にした。
 
