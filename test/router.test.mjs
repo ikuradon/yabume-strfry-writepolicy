@@ -109,6 +109,13 @@ const TABLE = [
   ["kind 39009", { kind: 39009 }, MSG_NIP29_GROUP],
   // NIP-43
   ["kind 13534（参加者の一覧）", { kind: 13534 }, MSG_NIP43_MEMBERSHIP],
+  [
+    "kind 33534（役割の定義）",
+    { kind: 33534, tags: [["d", "admin"]] },
+    MSG_NIP43_MEMBERSHIP,
+  ],
+  ["kind 10010（参加者が署名する。写す）", { kind: 10010 }, null],
+  ["kind 33533・33535", { kind: 33535 }, null],
   ["kind 8000（参加者の追加）", { kind: 8000 }, MSG_NIP43_MEMBERSHIP],
   ["kind 8001（参加者の削除）", { kind: 8001 }, MSG_NIP43_MEMBERSHIP],
   [

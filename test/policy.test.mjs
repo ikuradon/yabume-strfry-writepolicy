@@ -280,6 +280,7 @@ test("router 経由（Stream）では一時イベントと relay-local のイベ
     [{ kind: 39001 }, NIP29],
     [{ kind: 8000 }, NIP43],
     [{ kind: 13534 }, NIP43],
+    [{ kind: 33534 }, NIP43],
   ])) {
     assert.deepEqual(await decide(stream(event)), { action: "reject", msg });
   }

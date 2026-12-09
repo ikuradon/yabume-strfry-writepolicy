@@ -77,7 +77,7 @@ test("nip70.mjs は router で写さないイベントだけを reject し、ほ
       ["8", { kind: 39000 }, "blocked: NIP-29 group events are not routed"],
       [
         "9",
-        { kind: 13534 },
+        { kind: 33534, tags: [["d", "admin"]] },
         "blocked: NIP-43 relay membership events are not routed",
       ],
     ])) {

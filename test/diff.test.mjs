@@ -107,7 +107,7 @@ const notRouted = (event) => {
   ) {
     return "blocked: NIP-29 group events are not routed";
   }
-  if ([8000, 8001, 13534].includes(kind)) {
+  if ([8000, 8001, 13534, 33534].includes(kind)) {
     return "blocked: NIP-43 relay membership events are not routed";
   }
   return null;
