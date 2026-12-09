@@ -53,7 +53,7 @@ git -C $LIVE fetch origin \
 
 1. **版を作る**（`build-release.sh`）: `releases/<rev>` を一時ディレクトリで完成させてから rename で出す。package-lock.json の実行時の依存の一覧を、新しい版と `LIVE` の両方について**抽出の終了コードと中身（空でないこと）を確かめてから**比べ、同じときだけ `LIVE/node_modules` をコピーする（今回の版の実行時の依存は本番の node_modules と同じ 28 個・同じ版・同じ integrity）。違えば止まるので、そのときは `update-release.sh $LIVE $REV --npm-ci`（本番のイメージの npm で `npm ci --omit=dev`）。版のコミットを `REVISION` に書く。
 2. **smoke テスト**（`smoke.mjs`）: 本番と同じイメージの使い捨てのコンテナで、`LIVE` を同じ `/writepolicy` に読み取り専用でつなぎ、**strfry と同じ起動のしかた**（`/bin/sh -c <コマンド>`。shebang `#!/usr/local/bin/node` と実行権限を含む）で動かして 1 件ずつ応答を照合する。1 件でも違えば（または 5 秒以内に応答が無ければ）そこで止まり、`SMOKE FAILED` と終了コード 1 になる。Redis に届くよう compose の内部ネットワーク（`NETWORK`。既定は `<project>_internal_network`。`<project>` は `LIVE` の 2 つ上のディレクトリ名で、compose の既定のプロジェクト名と同じ）につなぐ（`docker compose run` は使わない。サービスの traefik のラベルが付き、本番の通信が振られうるため）。
-   - nip70.mjs: 保護イベント・保護イベントを埋め込んだリポストを reject、普通のイベントと値が 256 バイトの `-` タグ（strfry の PackedEvent に入らない）を accept、`event: null` にすぐエラー行
+   - nip70.mjs: 保護イベント・保護イベントを埋め込んだリポスト・一時イベント・NIP-29 のグループのイベントを reject、普通のイベントと値が 256 バイトの `-` タグ（strfry の PackedEvent に入らない）を accept、`event: null` にすぐエラー行
    - Redis: app.mjs と同じ `.env`（dotenv）の `REDIS_URL` に PING して `+PONG` が返ること（パスワードがあれば AUTH）
    - app.mjs: router 経由の保護イベントとリポストを reject、普通のものを accept、拒否リストの pubkey を reject、ローカル IP を accept、`event: null` にエラー行、国内 IP の accept、海外 IP の `blocked: Country US not allowed`、kind 7 の accept。照合の間に app.mjs が Redis のエラー（`[ioredis]`・`ECONNREFUSED`・`NOAUTH` など）を stderr に出したら失敗（Redis が落ちていてもパスポートを持たない pubkey の判断は同じになるため、応答だけでは分からない）
    - どちらも、起動時の 1 行（`writepolicy started: <入口> rev=<コミット> dir=<実体のディレクトリ>`）の版が `REVISION` と一致すること
@@ -80,7 +80,7 @@ git -C $LIVE fetch origin \
 +    pluginDown = "/writepolicy/current/app.mjs"      # router 経由の NIP-70 も見る
    zap {
      dir = "down"
-+    pluginDown = "/writepolicy/current/nip70.mjs"    # NIP-70 だけ（GeoIP・Redis・rate limit は見ない）
++    pluginDown = "/writepolicy/current/nip70.mjs"    # router の検査だけ（GeoIP・Redis・rate limit は見ない。docs/router.md）
    downstream {
      dir = "up"
 +    pluginUp = "/writepolicy/current/nip70.mjs"
@@ -97,7 +97,7 @@ git -C $LIVE fetch origin \
 +    pluginUp = "/writepolicy/current/nip70.mjs"
 ```
 
-- 送信（up）では strfry は `sourceType: "Stored"`・`sourceInfo: ""` を渡す。`nip70.mjs` は sourceType を問わず保護イベントだけを reject し、ほかは accept する。起動時の版の 1 行のほかはログを出さない（reject は router 自身が `pluginUp blocked event ...` と出す）。`app.mjs` を up に使ってはいけない（sourceInfo が空で GeoIP が IP として読めない）。
+- 送信（up）では strfry は `sourceType: "Stored"`・`sourceInfo: ""` を渡す。`nip70.mjs` は sourceType を問わず router で写さないもの（保護イベント・一時イベント・relay-local。docs/router.md）だけを reject し、ほかは accept する。起動時の版の 1 行のほかはログを出さない（reject は router 自身が `pluginUp blocked event ...` と出す）。`app.mjs` を up に使ってはいけない（sourceInfo が空で GeoIP が IP として読めない）。
 - プラグインは stream と向きごとに 1 プロセス（Node 1 つで RSS 約 50MB）。上の案で 5 つ増える。
 
 案を一時ファイルに作って確かめる。`check-config.sh` は、設定に書かれたプラグインのコマンドがコンテナの中で実行できるファイルかを見て、使い捨てのコンテナ（ネットワークなし・空の一時 DB）で strfry router を 5 秒動かし、両方の設定を読めて各 stream ができ、落ちないことを見る。`CONFIG OK` で終わること。

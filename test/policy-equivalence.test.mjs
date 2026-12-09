@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { pubkeyAllowList, pubkeyDenyList } from "../lib/config.mjs";
 import { createWritePolicy } from "../lib/policy.mjs";
+import { routerViolation } from "../lib/router.mjs";
 import { createReferencePolicy } from "./support/policy-reference.mjs";
 
 const KINDS = [
@@ -21,12 +22,15 @@ const KINDS = [
   7,
   42,
   1111,
+  8000,
+  13534,
   19999,
   20000,
   22242,
   29999,
   30000,
   30023,
+  39000,
   "7",
   "22242",
 ];
@@ -153,6 +157,20 @@ function* cases() {
                 }
 }
 
+/**
+ * 新しい判断に期待するもの。基準と同じだが、router 経由（Stream）で基準が accept するもののうち、
+ * あとから足した router の検査（一時イベント・relay-local。lib/router.mjs）に当たるものは reject。
+ * @param {Case} c
+ * @param {any} refVerdict
+ */
+const expectedVerdict = (c, refVerdict) => {
+  if (c.req.sourceType !== "Stream" || refVerdict?.action !== "accept") {
+    return refVerdict;
+  }
+  const msg = routerViolation(c.req.event);
+  return msg === null ? refVerdict : { action: "reject", msg };
+};
+
 test("判断・ログ・Redis の問い合わせが高速経路を入れる前と食い違わない（全組み合わせ）", async (t) => {
   t.mock.method(console, "error", () => {});
   let total = 0;
@@ -170,7 +188,7 @@ test("判断・ログ・Redis の問い合わせが高速経路を入れる前�
     for (let i = 0; i < PASSPORTS.length; i++) {
       const ref = refs[i];
       const cur = news[i];
-      assert.deepEqual(cur.verdict, ref.verdict, label);
+      assert.deepEqual(cur.verdict, expectedVerdict(c, ref.verdict), label);
       assert.deepEqual(
         withoutPassport(cur.trace),
         withoutPassport(ref.trace),

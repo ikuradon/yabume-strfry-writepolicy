@@ -2,7 +2,8 @@
 // 外部依存をスタブにした同じ入力を 1 件ずつ流し、stdout の応答と監査ログ・GeoIP の失敗ログが
 // 一致することを確かめる。スタブの Redis は偽の時計を進め、遅延・応答なし・エラー・期限の境界の値を返す
 // （test/stubs/ioredis.mjs）。違ってよいのは次の 3 つだけ:
-//   - NIP-70 の追加分（sourceType=Stream の保護イベントを reject）
+//   - router の検査の追加分（sourceType=Stream の保護イベント・一時イベント・relay-local を reject。
+//     lib/router.mjs）
 //   - 旧実装が応答せずに終わっていた・落ちていた不正な入力に、新実装はすぐ応答する
 //     （id があれば reject、id が無ければ id の無いエラー行。lib/plugin-io.mjs）
 //   - 旧実装が Redis の応答を待ったまま応答しなかった要求のうち、結果がパスポートによらないもの
@@ -89,6 +90,29 @@ const acceptsWithoutPassport = (req) => {
   return Boolean(countryAllowList[country.country?.isoCode]);
 };
 
+/**
+ * router で受け取らないもの（NIP-70 のほか）の基準。lib/router.mjs とは別に書いた。
+ * @param {any} event
+ * @returns {string | null}
+ */
+const notRouted = (event) => {
+  const kind = event.kind;
+  if (kind >= 20000 && kind <= 29999) {
+    return "blocked: ephemeral events are not routed";
+  }
+  const tags = Array.isArray(event.tags) ? event.tags : [];
+  if (
+    (kind >= 39000 && kind <= 39009) ||
+    tags.some((/** @type {any} */ t) => Array.isArray(t) && t[0] === "h")
+  ) {
+    return "blocked: NIP-29 group events are not routed";
+  }
+  if ([8000, 8001, 13534].includes(kind)) {
+    return "blocked: NIP-43 relay membership events are not routed";
+  }
+  return null;
+};
+
 /** @param {string} line */
 const parse = (line) => {
   try {
@@ -147,6 +171,13 @@ const expectedResponse = (line, old) => {
         kind: "nip70",
       };
     }
+    const routed = notRouted(event);
+    if (routed !== null) {
+      return {
+        out: [JSON.stringify({ id: res.id, action: "reject", msg: routed })],
+        kind: "router",
+      };
+    }
   }
   return { out: old.stdout, kind: "same" };
 };
@@ -181,7 +212,7 @@ for (const chat of [undefined, "deny"]) {
         assert.deepEqual(b.stdout, expected.out, `#${i}: ${line}`);
         assert.equal(b.exited, false, `#${i} exited: ${line}`);
         stats[expected.kind] = (stats[expected.kind] ?? 0) + 1;
-        if (expected.kind === "nip70") {
+        if (expected.kind === "nip70" || expected.kind === "router") {
           nip70Rejected.add(JSON.parse(line).event.id);
         }
         if (expected.kind === "noRedis") {
@@ -229,7 +260,14 @@ for (const chat of [undefined, "deny"]) {
         geoIpLogs,
       }),
     );
-    for (const kind of ["nip70", "internal", "invalid", "type", "noRedis"]) {
+    for (const kind of [
+      "nip70",
+      "router",
+      "internal",
+      "invalid",
+      "type",
+      "noRedis",
+    ]) {
       assert.ok(stats[kind] > 0, kind);
     }
     assert.ok(stats.accept > 0 && stats.reject > 0 && stats.none > 0);

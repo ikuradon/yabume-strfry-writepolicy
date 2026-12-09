@@ -264,6 +264,38 @@ test("router 経由（Stream）は NIP-70 だけを見る", async () => {
   assert.deepEqual(order, []);
 });
 
+test("router 経由（Stream）では一時イベントと relay-local のイベントを受け取らない（GeoIP・Redis は見ない）", async () => {
+  const { decide, order } = setup();
+  const stream = (/** @type {object} */ event) =>
+    req(event, "wss://relay.example", { sourceType: "Stream" });
+  const EPHEMERAL = "blocked: ephemeral events are not routed";
+  const NIP29 = "blocked: NIP-29 group events are not routed";
+  const NIP43 = "blocked: NIP-43 relay membership events are not routed";
+  for (const [event, msg] of /** @type {Array<[object, string]>} */ ([
+    [{ kind: 20001 }, EPHEMERAL],
+    [{ kind: 22242 }, EPHEMERAL],
+    [{ kind: 24133 }, EPHEMERAL],
+    [{ kind: 9, tags: [["h", "g"]] }, NIP29],
+    [{ kind: 1, tags: [["h", "g"]] }, NIP29],
+    [{ kind: 39001 }, NIP29],
+    [{ kind: 8000 }, NIP43],
+    [{ kind: 13534 }, NIP43],
+  ])) {
+    assert.deepEqual(await decide(stream(event)), { action: "reject", msg });
+  }
+  // 未決の DM・ギフトラップは今まで通り受け取る
+  assert.deepEqual(await decide(stream({ kind: 4 })), { action: "accept" });
+  assert.deepEqual(await decide(stream({ kind: 1059 })), { action: "accept" });
+  assert.deepEqual(order, []);
+  // 直接の書き込み（IP4）の一時イベントは今まで通り受け付ける
+  assert.deepEqual(await decide(req({ kind: 20001 }, US_IP)), {
+    action: "accept",
+  });
+  assert.deepEqual(await decide(req({ kind: 9, tags: [["h", "g"]] })), {
+    action: "accept",
+  });
+});
+
 test("直接の書き込み（IP4/IP6）の保護イベントは strfry 本体の検査に任せる", async () => {
   const { decide } = setup();
   assert.deepEqual(await decide(req({ tags: [["-"]] })), { action: "accept" });

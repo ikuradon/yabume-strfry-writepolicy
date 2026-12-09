@@ -26,7 +26,7 @@ const ev = (/** @type {string} */ id, /** @type {object} */ fields = {}) => ({
   ...fields,
 });
 
-test("nip70.mjs は保護イベントだけを reject し、ほかは accept する（起動時の版の 1 行のほかはログを出さない）", async () => {
+test("nip70.mjs は router で写さないイベントだけを reject し、ほかは accept する（起動時の版の 1 行のほかはログを出さない）", async () => {
   const p = new PluginProcess("nip70.mjs", { stubs: false });
   try {
     const out = async (/** @type {string} */ line) =>
@@ -65,6 +65,35 @@ test("nip70.mjs は保護イベントだけを reject し、ほかは accept す
       ),
       ['{"id":"4","action":"accept"}'],
     );
+    // 一時イベントと relay-local のイベントは送らない・受け取らない（lib/router.mjs）
+    for (const [id, fields, msg] of /** @type {const} */ ([
+      ["5", { kind: 20001 }, "blocked: ephemeral events are not routed"],
+      ["6", { kind: 22242 }, "blocked: ephemeral events are not routed"],
+      [
+        "7",
+        { kind: 9, tags: [["h", "group"]] },
+        "blocked: NIP-29 group events are not routed",
+      ],
+      ["8", { kind: 39000 }, "blocked: NIP-29 group events are not routed"],
+      [
+        "9",
+        { kind: 13534 },
+        "blocked: NIP-43 relay membership events are not routed",
+      ],
+    ])) {
+      for (const [sourceType, sourceInfo] of [
+        ["Stored", ""],
+        ["Stream", "wss://example.com"],
+      ]) {
+        assert.deepEqual(
+          await out(req(ev(id, fields), sourceType, sourceInfo)),
+          [JSON.stringify({ id, action: "reject", msg })],
+        );
+      }
+    }
+    assert.deepEqual(await out(req(ev("10", { kind: 30023 }))), [
+      '{"id":"10","action":"accept"}',
+    ]);
   } finally {
     await p.stop();
   }
