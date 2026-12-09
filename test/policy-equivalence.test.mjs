@@ -184,7 +184,7 @@ function* cases() {
 
 /**
  * 新しい判断に期待するもの。基準と同じだが、router 経由（Stream）で基準が accept するもののうち、
- * あとから足した router の検査（一時イベント・relay-local。lib/router.mjs）に当たるものは reject。
+ * あとから足した router の検査（一時イベント・relay-local・DM。lib/router.mjs）に当たるものは reject。
  * @param {Case} c
  * @param {any} refVerdict
  */

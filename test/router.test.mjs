@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MSG_PROTECTED, MSG_REPOST_EMBEDS_PROTECTED } from "../lib/nip70.mjs";
 import {
+  MSG_DIRECT_MESSAGE,
   MSG_EPHEMERAL,
   MSG_NIP29_GROUP,
   MSG_NIP43_MEMBERSHIP,
@@ -39,13 +40,35 @@ const TABLE = [
   ["H タグ（大文字）", { tags: [["H", "x"]] }, null],
   ["hh タグ", { tags: [["hh", "x"]] }, null],
   ["値が h の別のタグ", { tags: [["t", "h"]] }, null],
-  // 未決（docs/router.md）。今は写す
-  ["DM kind 4（未決）", { kind: 4 }, null],
-  ["ギフトラップ kind 1059（未決）", { kind: 1059 }, null],
+  ["kind 3・5（DM の前後）", { kind: 5 }, null],
+  ["kind 1058・1060（ギフトラップの前後）", { kind: 1060 }, null],
+  ["kind 14（NIP-17 の DM の中身。単独では写す）", { kind: 14 }, null],
+  ["kind 13（NIP-59 の seal。単独では写す）", { kind: 13 }, null],
+  ["kind 10050（NIP-17 の DM 用のリレー）", { kind: 10050 }, null],
+  // NIP-62 の消去の要求は写す（docs/router.md）
+  ["消去の要求 kind 62", { kind: 62, tags: [["relay", "wss://x"]] }, null],
   [
-    "消去の要求 kind 62（未決）",
-    { kind: 62, tags: [["relay", "wss://x"]] },
+    "消去の要求 kind 62（ALL_RELAYS）",
+    { kind: 62, tags: [["relay", "ALL_RELAYS"]] },
     null,
+  ],
+  // DM
+  ["DM kind 4", { kind: 4, tags: [["p", "a".repeat(64)]] }, MSG_DIRECT_MESSAGE],
+  [
+    "ギフトラップ kind 1059",
+    { kind: 1059, tags: [["p", "a".repeat(64)]] },
+    MSG_DIRECT_MESSAGE,
+  ],
+  ['文字列の kind "4" は当たらない', { kind: "4" }, null],
+  [
+    "DM の - タグ付きは NIP-70 の msg",
+    { kind: 4, tags: [["-"]] },
+    MSG_PROTECTED,
+  ],
+  [
+    "DM の h タグ付きは NIP-29 の msg",
+    { kind: 1059, tags: [["h", "g"]] },
+    MSG_NIP29_GROUP,
   ],
   // NIP-70（今まで通り）
   ["NIP-70 保護イベント", { tags: [["-"]] }, MSG_PROTECTED],

@@ -57,7 +57,7 @@ test("nip70.mjs は router で写さないイベントだけを reject し、ほ
           ev("4", {
             pubkey:
               "f1ea91eeab7988ed00e3253d5d50c66837433995348d7d97f968a0ceb81e0929",
-            kind: 4,
+            kind: 40,
           }),
           "IP4",
           "8.8.8.8",
@@ -65,7 +65,7 @@ test("nip70.mjs は router で写さないイベントだけを reject し、ほ
       ),
       ['{"id":"4","action":"accept"}'],
     );
-    // 一時イベントと relay-local のイベントは送らない・受け取らない（lib/router.mjs）
+    // 一時イベント・relay-local のイベント・DM は送らない・受け取らない（lib/router.mjs）
     for (const [id, fields, msg] of /** @type {const} */ ([
       ["5", { kind: 20001 }, "blocked: ephemeral events are not routed"],
       ["6", { kind: 22242 }, "blocked: ephemeral events are not routed"],
@@ -80,6 +80,8 @@ test("nip70.mjs は router で写さないイベントだけを reject し、ほ
         { kind: 33534, tags: [["d", "admin"]] },
         "blocked: NIP-43 relay membership events are not routed",
       ],
+      ["11", { kind: 4 }, "blocked: direct messages are not routed"],
+      ["12", { kind: 1059 }, "blocked: direct messages are not routed"],
     ])) {
       for (const [sourceType, sourceInfo] of [
         ["Stored", ""],
@@ -93,6 +95,10 @@ test("nip70.mjs は router で写さないイベントだけを reject し、ほ
     }
     assert.deepEqual(await out(req(ev("10", { kind: 30023 }))), [
       '{"id":"10","action":"accept"}',
+    ]);
+    // NIP-62 の消去の要求は送る
+    assert.deepEqual(await out(req(ev("13", { kind: 62 }))), [
+      '{"id":"13","action":"accept"}',
     ]);
   } finally {
     await p.stop();

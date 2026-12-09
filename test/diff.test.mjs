@@ -2,7 +2,7 @@
 // 外部依存をスタブにした同じ入力を 1 件ずつ流し、stdout の応答と監査ログ・GeoIP の失敗ログが
 // 一致することを確かめる。スタブの Redis は偽の時計を進め、遅延・応答なし・エラー・期限の境界の値を返す
 // （test/stubs/ioredis.mjs）。違ってよいのは次の 3 つだけ:
-//   - router の検査の追加分（sourceType=Stream の保護イベント・一時イベント・relay-local を reject。
+//   - router の検査の追加分（sourceType=Stream の保護イベント・一時イベント・relay-local・DM を reject。
 //     lib/router.mjs）
 //   - 旧実装が応答せずに終わっていた・落ちていた不正な入力に、新実装はすぐ応答する
 //     （id があれば reject、id が無ければ id の無いエラー行。lib/plugin-io.mjs）
@@ -109,6 +109,9 @@ const notRouted = (event) => {
   }
   if ([8000, 8001, 13534, 33534].includes(kind)) {
     return "blocked: NIP-43 relay membership events are not routed";
+  }
+  if (kind === 4 || kind === 1059) {
+    return "blocked: direct messages are not routed";
   }
   return null;
 };

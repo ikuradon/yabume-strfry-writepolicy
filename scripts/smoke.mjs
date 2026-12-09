@@ -60,6 +60,7 @@ const PROTECTED = "blocked: event marked as protected";
 const REPOST = "blocked: reposts can't embed protected events";
 const EPHEMERAL = "blocked: ephemeral events are not routed";
 const NIP29 = "blocked: NIP-29 group events are not routed";
+const DM = "blocked: direct messages are not routed";
 const INVALID = '{"action":"reject","msg":"error: invalid request"}';
 /** @param {string} id @param {string} [msg] */
 const res = (id, msg) =>
@@ -82,6 +83,7 @@ const nip70Cases = [
   [req("n4", { tags: [["-", "x".repeat(256)]] }, "Stored", ""), res("n4")],
   [req("n5", { kind: 20001 }, "Stored", ""), res("n5", EPHEMERAL)],
   [req("n6", { kind: 9, tags: [["h", "g"]] }, "Stored", ""), res("n6", NIP29)],
+  [req("n7", { kind: 1059 }, "Stored", ""), res("n7", DM)],
   ['{"type":"new","event":null}', INVALID],
 ];
 
