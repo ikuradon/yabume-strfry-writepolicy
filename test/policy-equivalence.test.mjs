@@ -71,6 +71,7 @@ const COUNTRIES = [
 const PASSPORTS = [true, undefined, false];
 const HANG = Symbol("hang");
 const PENDING = "pending";
+// IP6 は IP4 と同じ経路を通る（判断の中で分けない）ので、実行時間を抑えるため IP4 だけにする
 const REQUEST_SHAPES = [
   { type: "new", sourceType: "IP4" },
   { type: "new", sourceType: "Stream" },
