@@ -8,6 +8,8 @@
 //   3. パスポートを問い合わせるときは、旧実装と同じ位置で問い合わせる
 //   4. パスポートを問い合わせないのは、旧実装の判断とログがパスポートの答えによらないときだけ。
 //      逆に、パスポートの答えによらないときは必ず問い合わせない（Redis を引くのは結果が変わり得るときだけ）
+//   5. Redis が応答しないとき: 旧実装は応答せず（strfry の期限切れで reject）、新実装は問い合わせない
+//      要求にだけ応答する（accept）。これが判断の変わる唯一の入力（docs/deploy.md）
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -33,17 +35,25 @@ const KINDS = [
   39000,
   "7",
   "22242",
+  // プロトタイプのプロパティ名・数でない kind（`kindAllowList[kind]` が旧実装と同じに引かれるか）
+  "constructor",
+  "__proto__",
+  undefined,
+  null,
+  20000.5,
 ];
 const PUBKEYS = [
   "a".repeat(64),
   Object.keys(pubkeyAllowList)[0],
   Object.keys(pubkeyDenyList)[0],
+  // pubkeyDenyList["constructor"] も真なので、拒否リストの段階で落ちる（旧実装と同じ msg になることだけを見る）
   "constructor",
 ];
 /** ASN の検索の結果。undefined は見つからない（失敗のログが出る）、"throw" は IP として読めない */
 const ASNS = [
   { autonomousSystemNumber: 2516 },
   { autonomousSystemNumber: 16509 }, // asnDenyList
+  { autonomousSystemNumber: "constructor" }, // asnDenyList のプロトタイプが真
   {},
   undefined,
   "throw",
@@ -51,15 +61,18 @@ const ASNS = [
 const COUNTRIES = [
   { country: { isoCode: "JP" } },
   { country: { isoCode: "US" } },
+  { country: { isoCode: "constructor" } }, // countryAllowList のプロトタイプが真
+  { country: null },
   {},
   undefined,
   "throw",
 ];
 /** パスポートの答え（false は Redis のエラー） */
 const PASSPORTS = [true, undefined, false];
+const HANG = Symbol("hang");
+const PENDING = "pending";
 const REQUEST_SHAPES = [
   { type: "new", sourceType: "IP4" },
-  { type: "new", sourceType: "IP6" },
   { type: "new", sourceType: "Stream" },
   { type: "lookback", sourceType: "IP4" },
   { type: "other", sourceType: "IP4" },
@@ -104,9 +117,12 @@ const run = async (create, c, passport) => {
       return c.rateLimited;
     },
     isLocalIp: () => c.local,
-    isPassportHolder: async () => {
+    isPassportHolder: () => {
       trace.push("passport");
-      return passport;
+      // HANG は Redis が応答しない（解決しない Promise）
+      return passport === HANG
+        ? new Promise(() => {})
+        : Promise.resolve(passport);
     },
     lookupAsn: (ip) => {
       const r = asn(ip);
@@ -124,7 +140,14 @@ const run = async (create, c, passport) => {
   /** @type {any} */
   let verdict;
   try {
-    verdict = await decide(c.req);
+    // 応答しないものは、マクロタスクを 1 つ待っても決まらないことで見分ける
+    verdict =
+      passport === HANG
+        ? await Promise.race([
+            decide(c.req),
+            new Promise((resolve) => setImmediate(() => resolve(PENDING))),
+          ])
+        : await decide(c.req);
   } catch (error) {
     verdict = { thrown: String(error) };
   }
@@ -211,6 +234,13 @@ test("判断・ログ・Redis の問い合わせが高速経路を入れる前�
       (r) => observed(r) !== observed(refs[0]),
     );
     assert.equal(asked[0], refAsked && dependsOnPassport, label);
+    // 5. Redis が応答しないとき
+    const refHang = await run(createReferencePolicy, c, HANG);
+    const curHang = await run(createWritePolicy, c, HANG);
+    if (refAsked) assert.equal(refHang.verdict, PENDING, label);
+    else assert.deepEqual(refHang, refs[0], label);
+    if (asked[0]) assert.equal(curHang.verdict, PENDING, label);
+    else assert.deepEqual(curHang, news[0], label);
     total++;
     if (refAsked && !asked[0]) skipped++;
   }

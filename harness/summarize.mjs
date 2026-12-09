@@ -13,6 +13,9 @@ let nodeUs = 0;
 let gaps = 0;
 let strfryUs = 0;
 let activeSeconds = 0;
+let idle = 0;
+/** @type {number[]} */
+const times = [];
 for (const line of readFileSync(join(dir, "timing.jsonl"), "utf8").split(
   "\n",
 )) {
@@ -23,7 +26,13 @@ for (const line of readFileSync(join(dir, "timing.jsonl"), "utf8").split(
   gaps += r.gaps;
   strfryUs += r.strfryUs;
   activeSeconds++;
+  idle += r.idle;
+  times.push(r.t);
 }
+// 1 秒ごとの行の時刻の幅（最初の行の 1 秒を足す）。行の数より正確（setInterval の遅れ・再起動）
+const spanSeconds = times.length
+  ? (Math.max(...times) - Math.min(...times)) / 1000 + 1
+  : 0;
 
 // strfry のログ: 秒ごとの Inserted（Writer が 1 回に書いた量の目安）と、そのほかの数
 /** @type {Map<string, number>} */
@@ -40,6 +49,14 @@ for (const line of readFileSync(join(dir, "strfry.log"), "utf8").split("\n")) {
 }
 const perSec = [...insertedBySec.values()];
 
+if (
+  flood.actualSendSeconds !== undefined &&
+  flood.actualSendSeconds > flood.offered.seconds * 1.05
+) {
+  console.error(
+    `warning: sending took ${flood.actualSendSeconds}s for ${flood.offered.seconds}s planned`,
+  );
+}
 console.log(
   JSON.stringify(
     {
@@ -55,6 +72,16 @@ console.log(
       pluginEventsPerActiveSecond: activeSeconds
         ? Math.round(n / activeSeconds)
         : null,
+      pluginEventsPerSpanSecond: spanSeconds
+        ? Math.round(n / spanSeconds)
+        : null,
+      // strfry 側の平均から外した、2ms を超える間隔（受信待ち・commit）の回数
+      idleGaps: idle,
+      send: {
+        offeredSeconds: flood.offered.seconds,
+        actualSeconds: flood.actualSendSeconds ?? null,
+        pendingAtEnd: flood.pendingAtEnd ?? null,
+      },
       pluginPerEventUs: {
         node: n ? Math.round((nodeUs / n) * 10) / 10 : null,
         strfry: gaps ? Math.round((strfryUs / gaps) * 10) / 10 : null,

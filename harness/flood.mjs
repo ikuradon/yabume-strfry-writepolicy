@@ -110,6 +110,10 @@ const runPublisher = async () => {
     rejectsBySec: /** @type {number[]} */ ([]),
     okLatencyMs: /** @type {number[]} */ ([]),
     lastOkAt: 0,
+    /** 最後に送った時刻（ws の送信の列に入れた時刻。予定どおり送れたかの確認） */
+    lastSendAt: 0,
+    /** 待ち切った時点で OK の届いていない件数 */
+    pendingAtEnd: 0,
   };
   const sockets = await Promise.all(
     ips.map(
@@ -161,6 +165,15 @@ const runPublisher = async () => {
     }
     await sleep(5);
   }
+  // 送信の列が空になった時刻を、実際に送り終えた時刻とする
+  const sendDeadline = startAt + durationMs + drainMs;
+  while (
+    sockets.some((ws) => ws.bufferedAmount > 0) &&
+    Date.now() < sendDeadline
+  ) {
+    await sleep(5);
+  }
+  stats.lastSendAt = Date.now();
   // 送り終えたあと、OK が届き終わる（または待ち切る）まで待つ
   const deadline = startAt + durationMs + drainMs;
   while (Date.now() < deadline) {
@@ -169,6 +182,7 @@ const runPublisher = async () => {
     if (pending === 0) break;
     await sleep(200);
   }
+  stats.pendingAtEnd = sentAt.size;
   stats.okLatencyMs.sort((a, b) => a - b);
   for (const ws of sockets) ws.close();
   parentPort?.postMessage(stats);
@@ -385,6 +399,12 @@ const main = async () => {
   const result = {
     offered: { seconds, normalRate, hotRate, total },
     sent: sum((s) => s.sent),
+    /** 予定の秒数に対して、実際に送り終えるまでにかかった秒数（負荷側が追いつけたかの確認） */
+    actualSendSeconds:
+      Math.round(
+        (Math.max(...pubStats.map((s) => s.lastSendAt)) - startAt) / 100,
+      ) / 10,
+    pendingAtEnd: sum((s) => s.pendingAtEnd),
     accepted: sum((s) => s.accepted),
     rateLimited: sum((s) => s.rateLimited),
     otherRejects: sum((s) => s.otherRejects),

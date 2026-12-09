@@ -1,5 +1,5 @@
 # 計測用の strfry（fork の ikuradon/privileged-readers）。write policy（node）を同じコンテナで動かすため node:24-slim の上に作る。
-# ビルドのコンテキストは harness/.work/strfry-src（scripts/prepare-strfry.sh が書き出す）。
+# ビルドのコンテキストは harness/.work/strfry-src（harness/prepare.sh が書き出す）。
 FROM node:24-slim AS build
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

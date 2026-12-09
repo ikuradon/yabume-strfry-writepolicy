@@ -101,7 +101,11 @@ const appCases = [
   [req("a5", {}, "IP4", "127.0.0.1"), res("a5")],
   ['{"type":"new","event":null}', INVALID],
 ];
-/** @type {Array<[string, string]>} */
+/**
+ * Redis に問い合わせる経路。r1・r3 は結果がパスポートによらないので Redis を引かない（lib/policy.mjs）。
+ * Redis のエラーを見つけられるのは、国で reject になる r2 だけ。
+ * @type {Array<[string, string]>}
+ */
 const redisCases = [
   [req("r1", {}, "IP4", "126.0.0.1"), res("r1")], // 国内（SoftBank）
   [

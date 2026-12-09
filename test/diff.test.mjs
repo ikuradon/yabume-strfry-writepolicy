@@ -196,6 +196,7 @@ for (const chat of [undefined, "deny"]) {
     const nip70Rejected = new Set();
     /** @type {Set<string>} 旧実装が応答せず、新実装が accept した要求（新実装だけ監査ログが出る） */
     const acceptedWithoutRedis = new Set();
+    let auditedWithoutRedis = 0;
     /** @type {Record<string, number>} */
     const stats = { accept: 0, reject: 0, none: 0, legacyCrashed: 0 };
     try {
@@ -216,7 +217,10 @@ for (const chat of [undefined, "deny"]) {
           nip70Rejected.add(JSON.parse(line).event.id);
         }
         if (expected.kind === "noRedis") {
-          acceptedWithoutRedis.add(JSON.parse(line).event.id);
+          const { id, kind } = JSON.parse(line).event;
+          acceptedWithoutRedis.add(id);
+          // 一時イベント以外は、新実装だけ監査ログが 1 行出る（log.mjs）
+          if (!(20000 <= kind && kind < 30000)) auditedWithoutRedis++;
         }
         if (a.exited) {
           // 旧実装は落ちて状態（rate limit など）を失うので、新実装も起動し直して揃える
@@ -248,7 +252,7 @@ for (const chat of [undefined, "deny"]) {
       currentLogs.filter((l) => !onlyCurrent.includes(l)),
       legacyLogs,
     );
-    assert.ok(onlyCurrent.length <= acceptedWithoutRedis.size);
+    assert.equal(onlyCurrent.length, auditedWithoutRedis);
     const audits = currentLogs.filter((l) => l.startsWith('{"audit":')).length;
     const geoIpLogs = currentLogs.length - audits;
     console.log(

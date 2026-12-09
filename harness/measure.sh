@@ -22,8 +22,10 @@ NOOP_ACTION=reject run cap-reject-noop "$w/noop" true "${cap[@]}" "${rej[@]}"
 HARNESS_VERBOSITY=WARNING run cap-reject-after-warn "$w/after" true "${cap[@]}" "${rej[@]}"
 # 処理量の間の速さの洪水（2,600 件/秒を 60 秒、購読者 10）
 mid=(--normalRate 1200 --hotRate 1400 --subscribers 10 --subscriberWorkers 5 --drainSeconds 120)
-run mid-before-sliding "$w/before" true "${mid[@]}"
-run mid-after-sliding "$w/after" true "${mid[@]}"
+for k in 1 2 3; do # 3 回ずつ（ばらつきを見る）
+  run "mid-before-sliding-$k" "$w/before" true "${mid[@]}"
+  run "mid-after-sliding-$k" "$w/after" true "${mid[@]}"
+done
 # 本番の洪水の速さ（10,000 件/秒を 60 秒、購読者 10）
 f10=(--subscribers 10 --subscriberWorkers 5 --drainSeconds 120)
 run f10-before-sliding "$w/before" true "${f10[@]}"

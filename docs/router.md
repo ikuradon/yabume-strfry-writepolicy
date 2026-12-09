@@ -1,6 +1,6 @@
 # router で写さないイベント
 
-strfry router は、リレーどうしでイベントを写す（`dir = "down"` は相手から受け取り、`dir = "up"` は相手へ送る）。次のイベントは、どちらの向きでも写さない。判定は `lib/router.mjs` の `routerViolation` で、受信（`pluginDown`。`app.mjs` の `sourceType: "Stream"` の経路、または `nip70.mjs`）と送信（`pluginUp`。`nip70.mjs`）の両方が使う。GeoIP・Redis・rate limit は見ない（1 件数 µs）。
+strfry router は、リレーどうしでイベントを写す（`dir = "down"` は相手から受け取り、`dir = "up"` は相手へ送る）。次のイベントは、どちらの向きでも写さない。判定は `lib/router.mjs` の `routerViolation` で、受信（`pluginDown`。`app.mjs` の `sourceType: "Stream"` の経路、または `nip70.mjs`）と送信（`pluginUp`。`nip70.mjs`）の両方が使う。GeoIP・Redis・rate limit は見ない（1 件あたり数 µs）。
 
 strfry の filter は「この kind 以外」を書けないので、kind の絞り込みの無い stream でも落とせるよう、プラグインで判断する。router は DB に入った新しいイベントをすべて送り、一時イベントも strfry の DB に `ephemeralEventsLifetimeSeconds`（300 秒）置かれるので、絞り込みの無い stream では一時イベントの洪水がそのまま写っていた。
 
@@ -13,7 +13,7 @@ strfry の filter は「この kind 以外」を書けないので、kind の絞
 | 保護イベント                             | NIP-70 | 名前が `-` のタグ（strfry の relay と同じ条件）                                       | `blocked: event marked as protected`（今まで通り）            |
 | 保護イベントを埋め込んだリポスト         | NIP-70 | kind 6 / 16 で content に `["-"]` を含む（strfry と同じ）                             | `blocked: reposts can't embed protected events`（今まで通り） |
 | 一時イベント                             | NIP-01 | kind 20000〜29999                                                                     | `blocked: ephemeral events are not routed`                    |
-| （一時イベントに含まれるもの）           |        | NIP-42 AUTH 22242、NIP-46 24133、NIP-47 23194・23195、NIP-43 28934〜28936             | 同上                                                          |
+| （一時イベントに含まれるもの）           |        | NIP-42 AUTH 22242、NIP-46 24133、NIP-47 23194〜23197、NIP-43 28934〜28936 など        | 同上                                                          |
 | リレーのグループの中のイベント           | NIP-29 | 名前が `h` のタグを持つ（投稿・モデレーション 9000〜9020・参加 9021・退出 9022 など） | `blocked: NIP-29 group events are not routed`                 |
 | リレーが署名するグループの情報           | NIP-29 | kind 39000〜39009（39000 メタデータ・39001 管理者・39002 メンバー・39003 役割）       | 同上                                                          |
 | リレーが署名する参加者の一覧・追加・削除 | NIP-43 | kind 13534・8000・8001（NIP-43 は `-` タグを求めるが、無くても落とす）                | `blocked: NIP-43 relay membership events are not routed`      |
@@ -21,6 +21,8 @@ strfry の filter は「この kind 以外」を書けないので、kind の絞
 順序: NIP-70 → 一時イベント → NIP-29 → NIP-43（最初に当たったものの msg を返す）。
 
 NIP-29 のグループは、それを持つリレーの中にしかない（グループの id は「リレーの URL + id」で一意）。別のリレーへ写すと、そのリレーでは意味が無いか、別のグループと取り違えられる。NIP-43 の参加者の情報も、署名したリレーについてのもの。
+
+reject しても、router は 1 件ごとにプラグインへの往復とログ 1 行（`pluginUp blocked event ...` など）を費やす。落とすことで避けられるのは、相手の DB への書き込みと配送。一時イベントの洪水が router の stream に流れるときは、router のログの量も見て、filter の `kinds` の指定を併用するかを決める。
 
 ## 未決（持ち主の判断を待つ。今は写す）
 
