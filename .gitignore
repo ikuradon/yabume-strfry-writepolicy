@@ -7,3 +7,7 @@ node_modules
 /releases/
 /current
 /.current.new
+
+# 計測のハーネス（harness/）が書き出す strfry のソースと結果、TMPDIR
+/harness/.work/
+/.tmp/

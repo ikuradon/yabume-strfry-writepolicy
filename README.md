@@ -34,6 +34,8 @@ npm run format     # 整形
 npm run test:diff  # 新旧比較を 5 万件 × 2 で
 ```
 
+洪水の計測（strfry・Redis・合成の一時イベントの洪水。docker が要る）は `harness/`（`prepare.sh` → `measure.sh`）。結果と結論は [docs/flood-measurement.md](docs/flood-measurement.md)。
+
 ベンチマーク（GeoLite2 の .mmdb と Redis が要る）:
 
 ```sh

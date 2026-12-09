@@ -2,7 +2,7 @@ import js from "@eslint/js";
 import globals from "globals";
 
 export default [
-  { ignores: ["node_modules/", "test/legacy/"] },
+  { ignores: ["node_modules/", "test/legacy/", "harness/.work/", ".tmp/"] },
   js.configs.recommended,
   {
     files: ["**/*.mjs"],
