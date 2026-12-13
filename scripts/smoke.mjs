@@ -72,6 +72,9 @@ const res = (id, msg) =>
 
 const EMBED = JSON.stringify({ id: "e", kind: 1, tags: [["-"]], content: "" });
 
+/** strfry の文字列検索に掛からない、整形した埋め込み */
+const PRETTY_EMBED = JSON.stringify(JSON.parse(EMBED), null, 2);
+
 /** @type {Array<[string, string]>} 要求と、期待する応答 */
 const nip70Cases = [
   [req("n1", {}, "Stored", ""), res("n1")],
@@ -84,6 +87,10 @@ const nip70Cases = [
   [req("n5", { kind: 20001 }, "Stored", ""), res("n5", EPHEMERAL)],
   [req("n6", { kind: 9, tags: [["h", "g"]] }, "Stored", ""), res("n6", NIP29)],
   [req("n7", { kind: 1059 }, "Stored", ""), res("n7", DM)],
+  [
+    req("n8", { kind: 6, content: PRETTY_EMBED }, "Stored", ""),
+    res("n8", REPOST),
+  ],
   ['{"type":"new","event":null}', INVALID],
 ];
 
@@ -101,6 +108,10 @@ const appCases = [
     res("a4", `blocked: pubkey ${DENIED} not allowed`),
   ],
   [req("a5", {}, "IP4", "127.0.0.1"), res("a5")],
+  [
+    req("a6", { kind: 6, content: PRETTY_EMBED }, "IP4", "127.0.0.1"),
+    res("a6", REPOST),
+  ],
   ['{"type":"new","event":null}', INVALID],
 ];
 /**

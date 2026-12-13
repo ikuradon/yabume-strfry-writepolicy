@@ -50,6 +50,14 @@ test("nip70.mjs は router で写さないイベントだけを reject し、ほ
         '{"id":"3","action":"reject","msg":"blocked: reposts can\'t embed protected events"}',
       ],
     );
+    // strfry の文字列検索に掛からない、整形した埋め込み
+    const pretty = JSON.stringify(ev("x", { tags: [["-"]] }), null, 2);
+    assert.deepEqual(
+      await out(req(ev("14", { kind: 16, content: pretty }), "Stored", "")),
+      [
+        '{"id":"14","action":"reject","msg":"blocked: reposts can\'t embed protected events"}',
+      ],
+    );
     // write policy の判断（拒否リストの pubkey など）はしない
     assert.deepEqual(
       await out(

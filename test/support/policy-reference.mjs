@@ -1,6 +1,7 @@
 // 比較の基準: 高速経路（Redis を引く前の判断）を入れる前の lib/policy.mjs（7be18fe）をそのまま写したもの。
 // test/policy-equivalence.test.mjs で、新しい lib/policy.mjs と判断（action と msg）・GeoIP の失敗ログ・
-// Redis の問い合わせの要否が食い違わないことを確かめるために使う。手を入れない。
+// Redis の問い合わせの要否が食い違わないことを確かめるために使う。あとから足した判断の
+// 「直接の書き込みの、保護イベントを埋め込んだリポストの reject」のほかは手を入れない。
 
 // 書き込みの判断。外部（GeoIP・Redis・rate limit）は deps で受け取る（テストで差し替えるため）。
 //
@@ -17,7 +18,7 @@ import {
   pubkeyAllowList,
   pubkeyDenyList,
 } from "../../lib/config.mjs";
-import { nip70Violation } from "../../lib/nip70.mjs";
+import { nip70Violation, repostEmbedViolation } from "../../lib/nip70.mjs";
 
 /** @typedef {import("../../lib/plugin-io.mjs").Verdict} Verdict */
 /** @typedef {import("../../lib/plugin-io.mjs").PluginRequest} PluginRequest */
@@ -92,6 +93,9 @@ export const createReferencePolicy = (deps) => {
         `blocked: pubkey ${event.pubkey} is rate limited. Please slow down.`,
       );
     }
+
+    const repost = repostEmbedViolation(event);
+    if (repost !== null) return reject(repost);
 
     if (isLocalIp(req.sourceInfo)) return ACCEPT;
 

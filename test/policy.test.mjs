@@ -308,6 +308,65 @@ test("直接の書き込み（IP4/IP6）の保護イベントは strfry 本体�
   assert.deepEqual(await decide(req({ tags: [["-"]] })), { action: "accept" });
 });
 
+test("Stream 以外（IP4 / IP6 / Sync）でも保護イベントを埋め込んだリポストは拒否（rate limit の後、Redis・GeoIP より前）", async () => {
+  const { decide, order } = setup();
+  const msg = "blocked: reposts can't embed protected events";
+  const inner = { kind: 1, tags: [["-", "x"]], content: "" };
+  for (const content of [
+    JSON.stringify(inner),
+    JSON.stringify(inner, null, 2),
+    '{"tags":[[ "-" ]]}',
+    '{"tags":[["\\u002d"]]}',
+    '{"tags":[["-"]]}',
+  ]) {
+    for (const kind of [6, 16]) {
+      for (const [sourceType, sourceInfo] of [
+        ["IP4", US_IP],
+        ["IP4", "10.0.0.1"],
+        ["IP6", "2001:db8::1"],
+        ["Sync", "wss://relay.example"],
+      ]) {
+        order.length = 0;
+        assert.deepEqual(
+          await decide(req({ kind, content }, sourceInfo, { sourceType })),
+          { action: "reject", msg },
+        );
+        // rate limit を 1 回だけ引き、ローカル IP の判定・Redis・GeoIP には進まない
+        assert.deepEqual(order, ["rate"]);
+      }
+    }
+  }
+});
+
+test("rate limit に掛かる pubkey は、リポストを調べる前に rate limit の msg で拒否する", async () => {
+  const { decide, order } = setup({ rateLimited: true });
+  let read = false;
+  const request = req({ kind: 6 });
+  Object.defineProperty(request.event, "content", {
+    get: () => {
+      read = true;
+      return '{"tags": [["-"]]}';
+    },
+  });
+  assert.deepEqual(await decide(request), {
+    action: "reject",
+    msg: `blocked: pubkey ${"p".repeat(64)} is rate limited. Please slow down.`,
+  });
+  assert.equal(read, false);
+  assert.deepEqual(order, ["rate"]);
+});
+
+test("直接の書き込みのリポスト自体の - タグと、保護イベントを埋め込まないリポストは今まで通り", async () => {
+  const { decide } = setup();
+  for (const event of [
+    { kind: 6, tags: [["-"]] },
+    { kind: 6, content: '{"tags": []}' },
+    { kind: 1, content: '{"tags": [["-"]]}' },
+  ]) {
+    assert.deepEqual(await decide(req(event)), { action: "accept" });
+  }
+});
+
 test("lookback には応答せず、想定外の type は reject", async (t) => {
   t.mock.method(console, "error", () => {});
   const { decide } = setup();

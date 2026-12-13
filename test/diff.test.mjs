@@ -1,9 +1,12 @@
 // 新旧比較: 旧実装（d4183db の app.mjs をそのまま test/legacy に置いたもの）と新実装に、
 // 外部依存をスタブにした同じ入力を 1 件ずつ流し、stdout の応答と監査ログ・GeoIP の失敗ログが
 // 一致することを確かめる。スタブの Redis は偽の時計を進め、遅延・応答なし・エラー・期限の境界の値を返す
-// （test/stubs/ioredis.mjs）。違ってよいのは次の 3 つだけ:
+// （test/stubs/ioredis.mjs）。違ってよいのは次の 4 つだけ:
 //   - router の検査の追加分（sourceType=Stream の保護イベント・一時イベント・relay-local・DM を reject。
 //     lib/router.mjs）
+//   - 直接の書き込み（Stream 以外の new）の kind 6 / 16 で、content に `["-"]` を含むか、content が保護タグを
+//     持つイベントの JSON のもの（新実装は reject。lib/policy.mjs）。拒否リストの pubkey と rate limit に
+//     掛かるものは旧実装と同じ
 //   - 旧実装が応答せずに終わっていた・落ちていた不正な入力に、新実装はすぐ応答する
 //     （id があれば reject、id が無ければ id の無いエラー行。lib/plugin-io.mjs）
 //   - 旧実装が Redis の応答を待ったまま応答しなかった要求のうち、結果がパスポートによらないもの
@@ -19,6 +22,7 @@ import {
   countryAllowList,
   kindAllowList,
   pubkeyAllowList,
+  pubkeyDenyList,
 } from "../lib/config.mjs";
 import { MSG_PROTECTED, MSG_REPOST_EMBEDS_PROTECTED } from "../lib/nip70.mjs";
 import { MSG_INTERNAL_ERROR, MSG_INVALID_REQUEST } from "../lib/plugin-io.mjs";
@@ -32,26 +36,71 @@ const SEED = Number(process.env.DIFF_SEED ?? 20261202);
 const SEGMENT = 3000;
 
 /**
- * 比較の基準となる NIP-70 の判定。strfry の RelayIngester.cpp と events.cpp をそのまま写したもの
- * （lib/nip70.mjs とは別に書いた）。
+ * strfry の PackedEvent に入る '-' のタグがあるか（events.cpp を写したもの）。
+ * @param {unknown} tags
+ */
+const hasDashTag = (tags) =>
+  (Array.isArray(tags) ? tags : []).some((/** @type {any} */ tag) => {
+    if (!Array.isArray(tag) || tag.length < 1 || tag[0] !== "-") return false;
+    const val = tag.length >= 2 ? tag[1] : "";
+    return typeof val === "string" && Buffer.byteLength(val, "utf8") <= 255;
+  });
+
+/**
+ * 保護イベントを埋め込んだリポストの基準: strfry の文字列検索か、content（64 KiB まで）を JSON として
+ * 読んだオブジェクトに保護タグがある。JSON.parse を使うので、lib/nip70.mjs とは次の点で意図して違う
+ * （生成する入力には現れない。test/nip70.test.mjs で確かめる）:
+ *   - キーが重複するとき、ここは最後の値だけを見る（lib はどれか 1 つでも該当すれば拒否）
+ *   - ここは埋め込まれたイベントがリポストでも、その content を調べない（lib は 3 段まで追う）
  * @param {any} event
  */
-const strfryNip70 = (event) => {
+const repostEmbeds = (event) => {
+  if (event === null || typeof event !== "object") return false;
+  const { kind, content } = event;
+  if ((kind !== 6 && kind !== 16) || typeof content !== "string") return false;
+  if (content.indexOf('["-"]') !== -1) return true;
+  if (content.length > 65536) return false;
+  const inner = parse(content.trim());
+  return (
+    typeof inner === "object" &&
+    inner !== null &&
+    !Array.isArray(inner) &&
+    hasDashTag(inner.tags)
+  );
+};
+
+/**
+ * 比較の基準となる NIP-70 の判定（lib/nip70.mjs とは別に書いた）。保護タグは strfry の
+ * RelayIngester.cpp と同じで、リポストは上の repostEmbeds。
+ * @param {any} event
+ */
+const expectedNip70 = (event) => {
   if (event === null || typeof event !== "object") return null;
-  if (
-    (event.kind === 6 || event.kind === 16) &&
-    typeof event.content === "string" &&
-    event.content.indexOf('["-"]') !== -1
-  ) {
-    return MSG_REPOST_EMBEDS_PROTECTED;
-  }
-  for (const tag of Array.isArray(event.tags) ? event.tags : []) {
-    if (!Array.isArray(tag) || tag.length < 1 || tag[0] !== "-") continue;
-    const val = tag.length >= 2 ? tag[1] : "";
-    if (typeof val !== "string") continue;
-    if (Buffer.byteLength(val, "utf8") <= 255) return MSG_PROTECTED;
-  }
-  return null;
+  if (repostEmbeds(event)) return MSG_REPOST_EMBEDS_PROTECTED;
+  return hasDashTag(event.tags) ? MSG_PROTECTED : null;
+};
+
+/**
+ * 直接の書き込みで、rate limit に掛からなければ新実装がリポストを reject する要求か。
+ * @param {any} req
+ */
+const rejectsDirectRepost = (req) =>
+  req?.type === "new" &&
+  req.sourceType !== "Stream" &&
+  repostEmbeds(req.event) &&
+  !pubkeyDenyList[req.event.pubkey];
+
+/**
+ * 旧実装へ送る行。新実装が rate limit の直後に reject する要求は、旧実装も rate limit を同じだけ消費して
+ * Redis・GeoIP に進まないように（GeoIP の失敗ログと以降の判断がずれないように）、接続元をローカル IP に
+ * 替えて送る。旧実装の応答は、rate limit に掛かれば reject、そうでなければ accept になる。
+ * @param {string} line
+ */
+const legacyLine = (line) => {
+  const req = parse(line);
+  if (!rejectsDirectRepost(req)) return line;
+  req.sourceInfo = "127.0.0.1";
+  return JSON.stringify(req);
 };
 
 const stubGeoIp = Reader.openBuffer();
@@ -140,6 +189,16 @@ const expectedResponse = (line, old) => {
       kind: "invalid",
     };
   }
+  if (rejectsDirectRepost(req)) {
+    if (parse(old.stdout[0]).action !== "accept") {
+      return { out: old.stdout, kind: "same" }; // rate limit
+    }
+    const msg = MSG_REPOST_EMBEDS_PROTECTED;
+    return {
+      out: [JSON.stringify({ id, action: "reject", msg })],
+      kind: "directRepost",
+    };
+  }
   if (old.stdout.length === 0) {
     if (old.exited) {
       return {
@@ -167,7 +226,7 @@ const expectedResponse = (line, old) => {
   }
   const res = parse(old.stdout[0]);
   if (req.sourceType === "Stream" && res.action === "accept") {
-    const msg = strfryNip70(event);
+    const msg = expectedNip70(event);
     if (msg !== null) {
       return {
         out: [JSON.stringify({ id: res.id, action: "reject", msg })],
@@ -209,14 +268,14 @@ for (const chat of [undefined, "deny"]) {
         }
         const line = lines[i];
         const [a, b] = await Promise.all([
-          legacy.request(line),
+          legacy.request(legacyLine(line)),
           current.request(line),
         ]);
         const expected = expectedResponse(line, a);
         assert.deepEqual(b.stdout, expected.out, `#${i}: ${line}`);
         assert.equal(b.exited, false, `#${i} exited: ${line}`);
         stats[expected.kind] = (stats[expected.kind] ?? 0) + 1;
-        if (expected.kind === "nip70" || expected.kind === "router") {
+        if (["nip70", "router", "directRepost"].includes(expected.kind)) {
           nip70Rejected.add(JSON.parse(line).event.id);
         }
         if (expected.kind === "noRedis") {
@@ -270,6 +329,7 @@ for (const chat of [undefined, "deny"]) {
     for (const kind of [
       "nip70",
       "router",
+      "directRepost",
       "internal",
       "invalid",
       "type",
