@@ -4,11 +4,11 @@
 
 ## 入口
 
-| ファイル                | 使う場所                                                                 | 判断                                                                                                                                                                                                                   |
-| ----------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `app.mjs`               | relay の `writePolicy.plugin`、router の受信（`pluginDown`）             | 拒否リスト・rate limit・ローカル IP・パスポート（Redis）・ASN・国・kind。直接の書き込みは、保護イベントを埋め込んだリポストも拒否。router 経由（`sourceType: "Stream"`）は router の検査（nip70.mjs と同じ）だけを見る |
-| `nip70.mjs`             | router の送信（`pluginUp`）、GeoIP・Redis の要らない受信（`pluginDown`） | router で写さないものだけを reject（NIP-70 の保護イベントとその埋め込み、一時イベント、NIP-29・NIP-43 の relay-local。[docs/router.md](docs/router.md)）。node_modules に依存しない                                    |
-| `start-without-chat.sh` | `CHAT=deny` で `app.mjs` を動かす                                        | DM・チャンネルの kind も拒否                                                                                                                                                                                           |
+| ファイル                | 使う場所                                                                 | 判断                                                                                                                                                                                                                                                      |
+| ----------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `app.mjs`               | relay の `writePolicy.plugin`、router の受信（`pluginDown`）             | 拒否リスト・rate limit・ローカル IP・パスポート（Redis）・ASN・国・kind。直接の書き込み（`Stream` 以外: IP4 / IP6 / Sync）は、保護イベントを埋め込んだリポストも拒否。router 経由（`sourceType: "Stream"`）は router の検査（nip70.mjs と同じ）だけを見る |
+| `nip70.mjs`             | router の送信（`pluginUp`）、GeoIP・Redis の要らない受信（`pluginDown`） | router で写さないものだけを reject（NIP-70 の保護イベントとその埋め込み、一時イベント、NIP-29・NIP-43 の relay-local。[docs/router.md](docs/router.md)）。node_modules に依存しない                                                                       |
+| `start-without-chat.sh` | `CHAT=deny` で `app.mjs` を動かす                                        | DM・チャンネルの kind も拒否                                                                                                                                                                                                                              |
 
 strfry は入口のファイルの mtime が変わると自動で読み直す。本番では版ごとのディレクトリ（`releases/<rev>`）を作り、設定のコマンドが通る `current` のシンボリックリンクを付け替えて入れ替える（[docs/deploy.md](docs/deploy.md)）。
 
@@ -17,6 +17,7 @@ strfry は入口のファイルの mtime が変わると自動で読み直す。
 - `lib/config.mjs` 設定とリスト（kind・IP・pubkey・ASN・国）
 - `lib/policy.mjs` 書き込みの判断（外部は引数で受け取る）
 - `lib/nip70.mjs` NIP-70 の検査（保護タグは strfry と同じ判定。リポストの埋め込みは strfry より広い）
+- `lib/event-scan.mjs` リポストの content の JSON を調べるスキャナ
 - `lib/router.mjs` router で写さないイベントの検査（NIP-70・一時イベント・relay-local・DM。docs/router.md）
 - `lib/plugin-io.mjs` strfry との入出力（1 行 1 件の JSON）と監査ログ
 - `lib/geoip.mjs`・`lib/local-ip.mjs`・`lib/passport.mjs`・`lib/rate-limit.mjs` 外部（GeoLite2・ip-cidr・Redis・rate-limiter-flexible）

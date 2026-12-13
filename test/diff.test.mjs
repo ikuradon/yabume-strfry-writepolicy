@@ -47,7 +47,10 @@ const hasDashTag = (tags) =>
 
 /**
  * 保護イベントを埋め込んだリポストの基準: strfry の文字列検索か、content（64 KiB まで）を JSON として
- * 読んだオブジェクトに保護タグがある。
+ * 読んだオブジェクトに保護タグがある。JSON.parse を使うので、lib/nip70.mjs とは次の点で意図して違う
+ * （生成する入力には現れない。test/nip70.test.mjs で確かめる）:
+ *   - キーが重複するとき、ここは最後の値だけを見る（lib はどれか 1 つでも該当すれば拒否）
+ *   - ここは埋め込まれたイベントがリポストでも、その content を調べない（lib は 3 段まで追う）
  * @param {any} event
  */
 const repostEmbeds = (event) => {
@@ -56,7 +59,7 @@ const repostEmbeds = (event) => {
   if ((kind !== 6 && kind !== 16) || typeof content !== "string") return false;
   if (content.indexOf('["-"]') !== -1) return true;
   if (content.length > 65536) return false;
-  const inner = parse(content.trimStart());
+  const inner = parse(content.trim());
   return (
     typeof inner === "object" &&
     inner !== null &&

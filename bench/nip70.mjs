@@ -49,6 +49,18 @@ const repost = (inner) => event({ kind: 6, content: JSON.stringify(inner) });
 
 const KINDS = [1, 1, 1, 1, 7, 7, 6, 0, 3, 5, 10002, 30023, 22242, 1111];
 
+/** @param {string} text */
+const content = (text) => pool(8, () => event({ kind: 6, content: text }));
+
+/** @param {string} value 事前の文字列検索を抜けるように "-" を足して、値を 1 つ持つ content にする */
+const adversarial = (value) => content(`{"x":"-","a":${value}}`);
+
+/** @param {number} n */
+const deepArray = (n) => `${"[".repeat(n)}${"]".repeat(n)}`;
+
+/** @param {string} text */
+const nest = (text) => JSON.stringify({ kind: 6, content: text });
+
 /** @type {Array<[string, any[]]>} */
 const scenarios = [
   [
@@ -77,11 +89,31 @@ const scenarios = [
       ),
     ),
   ],
+  // 以下は、事前の文字列検索を抜けて content をすべて読ませる、敵対的な content（どれも約 64KB 以下）
+  ["敵対的: 配列の深い入れ子", adversarial(deepArray(32000))],
   [
-    "約 60KB の最悪に近い content（小さいオブジェクトの列。事前の文字列検索を抜ける）",
-    pool(20, () =>
-      event({ kind: 6, content: `{"b":"-","a":[${"{},".repeat(20000)}{}]}` }),
+    "敵対的: オブジェクトの深い入れ子",
+    adversarial(`${'{"":'.repeat(13000)}1${"}".repeat(13000)}`),
+  ],
+  [
+    "敵対的: 大量のキー",
+    content(
+      `{"x":"-",${Array.from({ length: 6500 }, (_, i) => `"k${i}":1`).join()}}`,
     ),
+  ],
+  ["敵対的: 大量のタグ", content(`{"tags":[${'["-",1],'.repeat(8000)}["p"]]}`)],
+  ["敵対的: 小さいオブジェクトの列", adversarial(`[${"{},".repeat(20000)}{}]`)],
+  [
+    "敵対的: エスケープだけの長い文字列",
+    adversarial(`"${"\\n".repeat(32000)}"`),
+  ],
+  [
+    "敵対的: 3 段のリポストで、内側が配列の深い入れ子",
+    content(nest(nest(`{"x":"-","a":${deepArray(31000)}}`))),
+  ],
+  [
+    "敵対的: content のキーの重複",
+    content(`{"kind":6,${'"content":"{\\"x\\":\\"-\\"}",'.repeat(2000)}"x":1}`),
   ],
 ];
 

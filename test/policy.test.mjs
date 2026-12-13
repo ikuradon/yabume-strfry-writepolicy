@@ -308,7 +308,7 @@ test("直接の書き込み（IP4/IP6）の保護イベントは strfry 本体�
   assert.deepEqual(await decide(req({ tags: [["-"]] })), { action: "accept" });
 });
 
-test("直接の書き込み（IP4/IP6）でも保護イベントを埋め込んだリポストは拒否（rate limit・Redis・GeoIP より前）", async () => {
+test("Stream 以外（IP4 / IP6 / Sync）でも保護イベントを埋め込んだリポストは拒否（rate limit・Redis・GeoIP より前）", async () => {
   const { decide, order } = setup({ rateLimited: true });
   const msg = "blocked: reposts can't embed protected events";
   const inner = { kind: 1, tags: [["-", "x"]], content: "" };
@@ -324,6 +324,7 @@ test("直接の書き込み（IP4/IP6）でも保護イベントを埋め込ん�
         ["IP4", US_IP],
         ["IP4", "10.0.0.1"],
         ["IP6", "2001:db8::1"],
+        ["Sync", "wss://relay.example"],
       ]) {
         assert.deepEqual(
           await decide(req({ kind, content }, sourceInfo, { sourceType })),
