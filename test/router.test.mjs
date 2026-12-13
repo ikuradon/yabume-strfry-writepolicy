@@ -78,6 +78,11 @@ const TABLE = [
     MSG_REPOST_EMBEDS_PROTECTED,
   ],
   [
+    "NIP-70 を整形して埋め込んだリポスト",
+    { kind: 16, content: '{\n  "tags": [\n    ["-", "x"]\n  ]\n}' },
+    MSG_REPOST_EMBEDS_PROTECTED,
+  ],
+  [
     "NIP-70 は一時イベントより先",
     { kind: 20001, tags: [["-"]] },
     MSG_PROTECTED,

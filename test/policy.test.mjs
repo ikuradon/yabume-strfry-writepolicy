@@ -308,6 +308,44 @@ test("直接の書き込み（IP4/IP6）の保護イベントは strfry 本体�
   assert.deepEqual(await decide(req({ tags: [["-"]] })), { action: "accept" });
 });
 
+test("直接の書き込み（IP4/IP6）でも保護イベントを埋め込んだリポストは拒否（rate limit・Redis・GeoIP より前）", async () => {
+  const { decide, order } = setup({ rateLimited: true });
+  const msg = "blocked: reposts can't embed protected events";
+  const inner = { kind: 1, tags: [["-", "x"]], content: "" };
+  for (const content of [
+    JSON.stringify(inner),
+    JSON.stringify(inner, null, 2),
+    '{"tags":[[ "-" ]]}',
+    '{"tags":[["\\u002d"]]}',
+    '{"tags":[["-"]]}',
+  ]) {
+    for (const kind of [6, 16]) {
+      for (const [sourceType, sourceInfo] of [
+        ["IP4", US_IP],
+        ["IP4", "10.0.0.1"],
+        ["IP6", "2001:db8::1"],
+      ]) {
+        assert.deepEqual(
+          await decide(req({ kind, content }, sourceInfo, { sourceType })),
+          { action: "reject", msg },
+        );
+      }
+    }
+  }
+  assert.deepEqual(order, []);
+});
+
+test("直接の書き込みのリポスト自体の - タグと、保護イベントを埋め込まないリポストは今まで通り", async () => {
+  const { decide } = setup();
+  for (const event of [
+    { kind: 6, tags: [["-"]] },
+    { kind: 6, content: '{"tags": []}' },
+    { kind: 1, content: '{"tags": [["-"]]}' },
+  ]) {
+    assert.deepEqual(await decide(req(event)), { action: "accept" });
+  }
+});
+
 test("lookback には応答せず、想定外の type は reject", async (t) => {
   t.mock.method(console, "error", () => {});
   const { decide } = setup();

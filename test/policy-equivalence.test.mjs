@@ -43,6 +43,13 @@ const KINDS = [
   null,
   20000.5,
 ];
+/** kind と content の組。リポストは保護イベントを埋め込んだものも混ぜる */
+const EVENTS = [
+  ...KINDS.map((kind) => ({ kind, content: "" })),
+  { kind: 6, content: "" },
+  { kind: 6, content: '{"tags": [["-"]]}' },
+  { kind: 16, content: '{"tags":[["-","x"]]}' },
+];
 const PUBKEYS = [
   "a".repeat(64),
   Object.keys(pubkeyAllowList)[0],
@@ -163,7 +170,7 @@ const withoutPassport = (trace) => trace.filter((t) => t !== "passport");
 function* cases() {
   for (const chatDeny of [false, true])
     for (const shape of REQUEST_SHAPES)
-      for (const kind of KINDS)
+      for (const { kind, content } of EVENTS)
         for (const pubkey of PUBKEYS)
           for (const local of [false, true])
             for (const rateLimited of [false, true])
@@ -171,7 +178,7 @@ function* cases() {
                 for (const country of COUNTRIES) {
                   const req = {
                     ...shape,
-                    event: { id: "e", pubkey, kind, tags: [], content: "" },
+                    event: { id: "e", pubkey, kind, tags: [], content },
                     receivedAt: 1700000000,
                     sourceInfo:
                       shape.sourceType === "Stream"
