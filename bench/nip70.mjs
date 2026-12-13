@@ -90,7 +90,8 @@ const scenarios = [
       ),
     ),
   ],
-  // 以下は、事前の文字列検索を抜けて content をすべて読ませる、敵対的な content（どれも約 64KB 以下）
+  // 以下は、事前の文字列検索を抜けて content をすべて読ませる、敵対的な content（どれも約 64KB 以下）。
+  // キー・kind の場合は、ルート（呼ぶ側が値を調べる段）に置く
   ["敵対的: 配列の深い入れ子", adversarial(deepArray(32000))],
   [
     "敵対的: オブジェクトの深い入れ子",
@@ -113,10 +114,49 @@ const scenarios = [
     content(nest(nest(`{"x":"-","a":${deepArray(31000)}}`))),
   ],
   [
+    "敵対的: エスケープしたキー",
+    content(`{"x":"-",${'"\\u0063":1,'.repeat(5900)}"":1}`),
+  ],
+  [
+    "敵対的: エスケープした長いキー",
+    content(
+      `{"x":"-",${`"${[..."content"].map((c) => `\\u00${c.charCodeAt(0).toString(16)}`).join("")}x":1,`.repeat(1300)}"":1}`,
+    ),
+  ],
+  [
+    "敵対的: エスケープした 256 バイトを超える値の保護タグ",
+    content(
+      `{"tags":[${`["-","${"\\u00e9".repeat(128)}"],`.repeat(80)}["p"]]}`,
+    ),
+  ],
+  [
+    "敵対的: kind のキーの重複（長い数値）",
+    content(`{"x":"-",${'"kind":1234567890123456789,'.repeat(2400)}"":1}`),
+  ],
+  [
+    "敵対的: 対になっていないサロゲートと配列の深い入れ子",
+    adversarial(`[["\ud800"],${deepArray(31000)}]`),
+  ],
+  // 文字列の検索（["-"]・"-・\u00）の照合をやり直させる、似た並びの content
+  ['敵対的: 似た並び（[["-x）', content('[["-x'.repeat(13000))],
+  ['敵対的: 似た並び（x-"]）', content('x-"]'.repeat(16000))],
+  ['敵対的: 似た並び（,"-"]）', content(',"-"]'.repeat(13000))],
+  ['敵対的: 似た並び（"）', content(`{${'"'.repeat(64000)}`)],
+  [
+    '敵対的: 似た並び（\\"-\\"x）',
+    content(`{"a":"${'\\"-\\"x'.repeat(9000)}"}`),
+  ],
+  [
     "敵対的: content のキーの重複",
     content(`{"kind":6,${'"content":"{\\"x\\":\\"-\\"}",'.repeat(2000)}"x":1}`),
   ],
 ];
+
+for (const [name, events] of scenarios) {
+  if (events.some((ev) => ev.content.length > 65536)) {
+    throw new Error(`${name}: content が上限より長い`);
+  }
+}
 
 /**
  * @param {(event: any) => unknown} check
