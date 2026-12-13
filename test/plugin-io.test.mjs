@@ -140,6 +140,10 @@ test("判断の途中の例外のあとも rate limit の状態を保つ（旧�
       throw new Error("invalid ip");
     },
     lookupCountry: () => undefined,
+    peekAsn: () => {
+      throw new Error("invalid ip");
+    },
+    peekCountry: () => undefined,
   });
   /** @param {string} id @param {string} ip */
   const line = (id, ip) =>

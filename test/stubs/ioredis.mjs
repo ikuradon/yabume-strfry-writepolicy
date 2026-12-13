@@ -1,13 +1,15 @@
-// ioredis のスタブ。passport-<pubkey> の問い合わせに、キーと問い合わせの通し番号から決定的に
+// ioredis のスタブ。passport-<pubkey> の問い合わせに、キーと要求の通し番号（requests.mjs）から決定的に
 // 期限内・期限切れ・ちょうど今（境界）・1ms 前・無し・エラー・遅延（実時間で少し待つ）・応答なし
 // （strfry の期限切れになる）を返す。問い合わせのたびに偽の時計を 1ms 進める。
-// 新旧で問い合わせの位置や回数が違うと、通し番号がずれて結果が変わるので比較で見つかる。
+// 新実装は結果がパスポートによらないときは問い合わせないので、問い合わせの通し番号ではなく要求の番号で
+// 答えを決める（同じ要求には新旧で同じ答え）。問い合わせる位置や時刻を取る位置が違えば、期限の境界の
+// 答えで結果が変わるので比較で見つかる。
 
 import { advance, now } from "./clock.mjs";
 import { hash } from "./hash.mjs";
+import { requestIndex } from "./requests.mjs";
 
 const SLOW_MS = Number(process.env.STUB_REDIS_SLOW_MS ?? 5);
-let calls = 0;
 
 /** @param {number} ms */
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -15,7 +17,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export class Redis {
   /** @param {string} key */
   async get(key) {
-    const n = calls++;
+    const n = requestIndex();
     const t = now();
     advance(1);
     const bucket = hash(`${key}:${n}`) % 100;

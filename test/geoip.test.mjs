@@ -5,7 +5,7 @@ import { createGeoLookup } from "../lib/geoip.mjs";
 import { createLocalIpMatcher } from "../lib/local-ip.mjs";
 import { ipAllowList } from "../lib/config.mjs";
 
-test("GeoIP の結果は IP ごとに覚えるが、見つからない IP のログは毎回出す", () => {
+test("GeoIP の結果は IP ごとに覚えるが、見つからない IP のログは lookup のたびに出す（peek は出さない）", () => {
   let calls = 0;
   const reader = {
     /** @param {string} ip */
@@ -18,7 +18,7 @@ test("GeoIP の結果は IP ごとに覚えるが、見つからない IP のロ
   };
   /** @type {string[]} */
   const reported = [];
-  const lookup = createGeoLookup(reader, "asn", {
+  const { lookup, peek } = createGeoLookup(reader, "asn", {
     report: (method, ip, message) =>
       reported.push(`${method} ${ip} ${message}`),
   });
@@ -34,6 +34,15 @@ test("GeoIP の結果は IP ごとに覚えるが、見つからない IP のロ
   assert.throws(() => lookup("bad"), TypeError);
   assert.throws(() => lookup("bad"), TypeError); // 例外は覚えない
   assert.equal(calls, 4);
+
+  // peek は同じ結果を返すが、見つからなくてもログを出さない。覚えた結果は lookup と共有する
+  assert.equal(peek("203.0.113.1").autonomousSystemNumber, 2516);
+  assert.equal(peek("192.0.2.1"), undefined);
+  assert.equal(peek("192.0.2.2").autonomousSystemNumber, 2516);
+  assert.equal(lookup("192.0.2.2").autonomousSystemNumber, 2516);
+  assert.throws(() => peek("bad"), TypeError);
+  assert.equal(calls, 6);
+  assert.equal(reported.length, 2);
 });
 
 test("ローカル IP の判定は旧実装（ip-cidr を毎回作る）と同じ", async () => {

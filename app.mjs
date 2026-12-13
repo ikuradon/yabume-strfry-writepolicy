@@ -20,7 +20,7 @@ const appDir = dirname(fileURLToPath(import.meta.url));
 
 dotenv.config({ path: join(appDir, ".env") }); // 既にある環境変数は上書きしない
 
-const { lookupAsn, lookupCountry } = openGeoIp(
+const { lookupAsn, lookupCountry, peekAsn, peekCountry } = openGeoIp(
   join(appDir, "maxmind"),
   createGeoIpFailureLogger(),
 );
@@ -37,6 +37,8 @@ const decide = createWritePolicy({
   isPassportHolder: createPassportChecker(redis),
   lookupAsn,
   lookupCountry,
+  peekAsn,
+  peekCountry,
 });
 
 console.error(startupLine(import.meta.url));
