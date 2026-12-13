@@ -8,6 +8,7 @@
 // 環境変数: BENCH_LIB（比べる版の lib ディレクトリ。既定はこのリポジトリの lib。repostEmbedViolation の
 // 無い版では direct は "-"）、BENCH_ROUNDS（既定 7）
 
+import { loadavg } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRandom } from "../test/support/cases.mjs";
@@ -149,10 +150,44 @@ const { routerViolation } = await load("router.mjs");
 const { repostEmbedViolation } = await load("nip70.mjs");
 
 console.log(`lib=${LIB} rounds=${ROUNDS} (median, ns/件)`);
+console.log(
+  `load average=${loadavg()[0].toFixed(1)}（負荷があると値は大きくなる）`,
+);
+let worst = 0;
 for (const [name, events] of scenarios) {
   const router = Math.round(measure(routerViolation, events));
+  worst = Math.max(worst, router);
   const direct = repostEmbedViolation
     ? Math.round(measure(repostEmbedViolation, events))
     : "-";
   console.log(`${name}\trouter=${router}\tdirect=${direct}`);
+}
+console.log(`最悪（router）\t${worst}`);
+
+// 参考: この検査の外で、同じ大きさの要求にもともと掛かる時間
+console.log("--- 参考（検査の版に依らない） ---");
+
+/**
+ * 値を返せば null でないとみなして数える measure に合わせる
+ * @param {(input: any) => unknown} run
+ * @param {any[]} inputs
+ */
+const reference = (run, inputs) =>
+  Math.round(measure((input) => (run(input) ? input : null), inputs));
+
+// strfry と同じ文字列検索だけ（今までの版もリポストでは行う）
+const deep = adversarial(deepArray(32000));
+console.log(
+  `文字列検索 ["-"]（配列の深い入れ子の content）\t${reference((ev) => ev.content.includes('["-"]'), deep)}`,
+);
+
+// 入口（lib/plugin-io.mjs）が 1 行を読む JSON.parse。どの kind でも掛かる
+for (const [name, tags] of /** @type {Array<[string, string[][]]>} */ ([
+  ["p タグ 850 個", Array.from({ length: 850 }, () => ["p", r.hex(64)])],
+  ["短いタグ 8000 個", Array.from({ length: 8000 }, () => ["t", ""])],
+])) {
+  const line = JSON.stringify({ type: "new", event: event({ tags }) });
+  console.log(
+    `入口の JSON.parse（${name}、${Math.round(line.length / 1024)}KB の要求）\t${reference(JSON.parse, [line])}`,
+  );
 }

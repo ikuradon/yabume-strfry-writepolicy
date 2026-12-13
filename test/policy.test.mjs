@@ -308,8 +308,8 @@ test("直接の書き込み（IP4/IP6）の保護イベントは strfry 本体�
   assert.deepEqual(await decide(req({ tags: [["-"]] })), { action: "accept" });
 });
 
-test("Stream 以外（IP4 / IP6 / Sync）でも保護イベントを埋め込んだリポストは拒否（rate limit・Redis・GeoIP より前）", async () => {
-  const { decide, order } = setup({ rateLimited: true });
+test("Stream 以外（IP4 / IP6 / Sync）でも保護イベントを埋め込んだリポストは拒否（rate limit の後、Redis・GeoIP より前）", async () => {
+  const { decide, order } = setup();
   const msg = "blocked: reposts can't embed protected events";
   const inner = { kind: 1, tags: [["-", "x"]], content: "" };
   for (const content of [
@@ -326,14 +326,34 @@ test("Stream 以外（IP4 / IP6 / Sync）でも保護イベントを埋め込ん
         ["IP6", "2001:db8::1"],
         ["Sync", "wss://relay.example"],
       ]) {
+        order.length = 0;
         assert.deepEqual(
           await decide(req({ kind, content }, sourceInfo, { sourceType })),
           { action: "reject", msg },
         );
+        // rate limit を 1 回だけ引き、ローカル IP の判定・Redis・GeoIP には進まない
+        assert.deepEqual(order, ["rate"]);
       }
     }
   }
-  assert.deepEqual(order, []);
+});
+
+test("rate limit に掛かる pubkey は、リポストを調べる前に rate limit の msg で拒否する", async () => {
+  const { decide, order } = setup({ rateLimited: true });
+  let read = false;
+  const request = req({ kind: 6 });
+  Object.defineProperty(request.event, "content", {
+    get: () => {
+      read = true;
+      return '{"tags": [["-"]]}';
+    },
+  });
+  assert.deepEqual(await decide(request), {
+    action: "reject",
+    msg: `blocked: pubkey ${"p".repeat(64)} is rate limited. Please slow down.`,
+  });
+  assert.equal(read, false);
+  assert.deepEqual(order, ["rate"]);
 });
 
 test("直接の書き込みのリポスト自体の - タグと、保護イベントを埋め込まないリポストは今まで通り", async () => {

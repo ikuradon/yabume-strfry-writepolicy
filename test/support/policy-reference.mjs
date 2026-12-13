@@ -88,14 +88,14 @@ export const createReferencePolicy = (deps) => {
       return reject("error: unexpected request type");
     }
 
-    const repost = repostEmbedViolation(event);
-    if (repost !== null) return reject(repost);
-
     if (await isRateLimited(event.pubkey)) {
       return reject(
         `blocked: pubkey ${event.pubkey} is rate limited. Please slow down.`,
       );
     }
+
+    const repost = repostEmbedViolation(event);
+    if (repost !== null) return reject(repost);
 
     if (isLocalIp(req.sourceInfo)) return ACCEPT;
 

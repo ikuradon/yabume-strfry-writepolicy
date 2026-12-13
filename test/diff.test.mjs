@@ -5,7 +5,8 @@
 //   - router の検査の追加分（sourceType=Stream の保護イベント・一時イベント・relay-local・DM を reject。
 //     lib/router.mjs）
 //   - 直接の書き込み（Stream 以外の new）の kind 6 / 16 で、content に `["-"]` を含むか、content が保護タグを
-//     持つイベントの JSON のもの（新実装は reject。lib/policy.mjs）。拒否リストの pubkey は旧実装と同じ
+//     持つイベントの JSON のもの（新実装は reject。lib/policy.mjs）。拒否リストの pubkey と rate limit に
+//     掛かるものは旧実装と同じ
 //   - 旧実装が応答せずに終わっていた・落ちていた不正な入力に、新実装はすぐ応答する
 //     （id があれば reject、id が無ければ id の無いエラー行。lib/plugin-io.mjs）
 //   - 旧実装が Redis の応答を待ったまま応答しなかった要求のうち、結果がパスポートによらないもの
@@ -25,7 +26,7 @@ import {
 } from "../lib/config.mjs";
 import { MSG_PROTECTED, MSG_REPOST_EMBEDS_PROTECTED } from "../lib/nip70.mjs";
 import { MSG_INTERNAL_ERROR, MSG_INVALID_REQUEST } from "../lib/plugin-io.mjs";
-import { generateCases, PROBE_PUBKEY } from "./support/cases.mjs";
+import { generateCases } from "./support/cases.mjs";
 import { PluginProcess } from "./support/plugin-process.mjs";
 import { AddressNotFoundError, Reader } from "./stubs/geoip2-node.mjs";
 
@@ -80,7 +81,7 @@ const expectedNip70 = (event) => {
 };
 
 /**
- * 直接の書き込みで、新実装だけがリポストを reject する要求か。
+ * 直接の書き込みで、rate limit に掛からなければ新実装がリポストを reject する要求か。
  * @param {any} req
  */
 const rejectsDirectRepost = (req) =>
@@ -90,14 +91,15 @@ const rejectsDirectRepost = (req) =>
   !pubkeyDenyList[req.event.pubkey];
 
 /**
- * 旧実装へ送る行。新実装が rate limit の前に reject する要求は、旧実装でも rate limit を消費しないよう
- * （以降の判断がずれないよう）、rate limit の前で reject になる拒否リストの pubkey に替えて送る。
+ * 旧実装へ送る行。新実装が rate limit の直後に reject する要求は、旧実装も rate limit を同じだけ消費して
+ * Redis・GeoIP に進まないように（GeoIP の失敗ログと以降の判断がずれないように）、接続元をローカル IP に
+ * 替えて送る。旧実装の応答は、rate limit に掛かれば reject、そうでなければ accept になる。
  * @param {string} line
  */
 const legacyLine = (line) => {
   const req = parse(line);
   if (!rejectsDirectRepost(req)) return line;
-  req.event.pubkey = PROBE_PUBKEY;
+  req.sourceInfo = "127.0.0.1";
   return JSON.stringify(req);
 };
 
@@ -188,6 +190,9 @@ const expectedResponse = (line, old) => {
     };
   }
   if (rejectsDirectRepost(req)) {
+    if (parse(old.stdout[0]).action !== "accept") {
+      return { out: old.stdout, kind: "same" }; // rate limit
+    }
     const msg = MSG_REPOST_EMBEDS_PROTECTED;
     return {
       out: [JSON.stringify({ id, action: "reject", msg })],
@@ -270,7 +275,7 @@ for (const chat of [undefined, "deny"]) {
         assert.deepEqual(b.stdout, expected.out, `#${i}: ${line}`);
         assert.equal(b.exited, false, `#${i} exited: ${line}`);
         stats[expected.kind] = (stats[expected.kind] ?? 0) + 1;
-        if (expected.kind === "nip70" || expected.kind === "router") {
+        if (["nip70", "router", "directRepost"].includes(expected.kind)) {
           nip70Rejected.add(JSON.parse(line).event.id);
         }
         if (expected.kind === "noRedis") {

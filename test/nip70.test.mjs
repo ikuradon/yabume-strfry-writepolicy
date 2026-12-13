@@ -257,6 +257,25 @@ test("キーが重複していれば、どれか 1 つの tags に保護タグ�
   }
 });
 
+test("content のキーの重複は、最初と最後の文字列だけを調べる", () => {
+  const benign = JSON.stringify('{"x":"-"}');
+  const embedding = JSON.stringify(protectedJson);
+  /** 2000 個の "content" のうち at 番目だけが保護イベントを埋め込むリポスト */
+  const duplicated = (/** @type {number} */ at) => {
+    const entries = Array.from(
+      { length: 2000 },
+      (_, i) => `"content":${i === at ? embedding : benign}`,
+    );
+    const content = `{"kind":6,${entries.join()}}`;
+    assert.ok(content.length <= MAX_PARSED_REPOST_CONTENT_LENGTH);
+    return event({ kind: 6, content });
+  };
+  assert.equal(nip70Violation(duplicated(0)), MSG_REPOST_EMBEDS_PROTECTED);
+  assert.equal(nip70Violation(duplicated(1999)), MSG_REPOST_EMBEDS_PROTECTED);
+  // 既知の限界: 間の値は、最初の値を読むパーサーも最後の値を読むパーサーも使わないので調べない
+  assert.equal(nip70Violation(duplicated(1000)), null);
+});
+
 test("前後の Unicode の空白は除いて読む", () => {
   for (const space of ["\u00a0", "\u3000", "\u2028", "\ufeff", "\v\f"]) {
     for (const content of [

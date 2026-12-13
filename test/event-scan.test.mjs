@@ -173,6 +173,9 @@ test("ルートが kind 6 / 16 のときだけ content の文字列を返す", (
     ['{"kind":6,"content":"a"}', ["a"]],
     ['{"content":"a\\nb","kind":16}', ["a\nb"]],
     ['{"kind":1.6e1,"content":"a","content":"b"}', ["a", "b"]],
+    // 重複は最初と最後の文字列だけ
+    ['{"kind":6,"content":"a","content":"b","content":"c"}', ["a", "c"]],
+    ['{"kind":6,"content":1,"content":"b","content":null}', ["b"]],
     ['{"kind":1,"content":"a"}', []],
     ['{"kind":"6","content":"a"}', []],
     ['{"x":{"kind":6},"content":"a"}', []],
