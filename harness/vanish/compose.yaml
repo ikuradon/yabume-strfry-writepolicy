@@ -1,0 +1,53 @@
+# 消去の要求（NIP-62）の通し試験。harness/vanish/e2e.mjs が動かす。
+# vanish のサービスの書き方は docs/vanish.md の例と同じ（イメージは relay と同じもの、PID 名前空間は
+# relay と共有、ネットワークなし）。DB・設定・記録はすべて .work の中の使い捨て。
+name: wp-vanish-e2e
+
+x-strfry: &strfry
+  image: ${HARNESS_IMAGE:?}
+  user: ${HARNESS_USER:?}
+  environment:
+    STRFRY_CONFIG: /etc/strfry.conf
+  restart: unless-stopped
+  stop_grace_period: 5s
+
+services:
+  relay:
+    <<: *strfry
+    ports: ["127.0.0.1::7777"]
+    volumes:
+      - ${WORK:?}/db:/db
+      - ${WORK}/relay.conf:/etc/strfry.conf:ro
+      - ${WORK}/live:/writepolicy:ro
+
+  router:
+    <<: *strfry
+    pid: service:relay
+    command: ["router", "/etc/router.conf"]
+    depends_on: { relay: { condition: service_started, restart: true } }
+    volumes:
+      - ${WORK}/db:/db
+      - ${WORK}/relay.conf:/etc/strfry.conf:ro
+      - ${WORK}/router.conf:/etc/router.conf:ro
+      - ${WORK}/live:/writepolicy:ro
+
+  vanish:
+    <<: *strfry
+    pid: service:relay
+    network_mode: none
+    entrypoint: ["node", "/writepolicy/vanish.mjs"]
+    command: []
+    depends_on: { relay: { condition: service_started, restart: true } }
+    volumes:
+      - ${WORK}/db:/db
+      - ${WORK}/relay.conf:/etc/strfry.conf:ro
+      - ${WORK}/live:/writepolicy:ro
+      - ${WORK}/live/vanish:/writepolicy/vanish
+
+  # 相手のリレー（プラグインなし）
+  peer:
+    <<: *strfry
+    ports: ["127.0.0.1::7777"]
+    volumes:
+      - ${WORK}/peer-db:/db
+      - ${WORK}/peer.conf:/etc/strfry.conf:ro
