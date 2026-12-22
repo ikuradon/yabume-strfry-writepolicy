@@ -115,6 +115,7 @@ test("build-release・switch-release: 版を作り、current を付け替える"
     assert.equal(readFileSync(join(dir, "REVISION"), "utf8").trim(), rev);
     assert.equal(readlinkSync(join(dir, "maxmind")), "../../maxmind");
     assert.equal(readlinkSync(join(dir, ".env")), "../../.env");
+    assert.equal(readlinkSync(join(dir, "vanish")), "../../vanish");
     assert.ok(existsSync(join(dir, "node_modules/a")));
     assert.ok(Date.now() - statSync(join(dir, "app.mjs")).mtimeMs < 60000);
     assert.notEqual(run(BUILD, live, rev).status, 0); // 同じ版は作り直さない
