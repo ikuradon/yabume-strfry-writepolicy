@@ -28,7 +28,7 @@ strfry の DB ──(kind 62 を読む)──> vanish.mjs ──書く──> va
 | `strfry sync`・`strfry stream`                                 | relay の `writePolicy.plugin`                    | する                                          |
 | `strfry import`、DB のファイルの差し替え                       | 通らない                                         | しない。ジョブが次の回で消す                  |
 
-`strfry import` やバックアップからの復元のときは、公開する前に `node vanish.mjs --once` を済ませる。
+DB をバックアップから戻したときは、記録（`vanish/`）があることを確かめ、クライアントと router をつなぐ前に `node vanish.mjs --once --offline` で消し終える。`--offline` は新しいイベントを待たず、間も空けない（下の「番号」の理由で、終わったら relay と router を起動し直す）。動いているリレーでは使わない。
 
 ### 記録が読めないとき
 

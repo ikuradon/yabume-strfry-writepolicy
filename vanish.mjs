@@ -3,6 +3,9 @@
 //
 //   node vanish.mjs            繰り返す（compose のサービス用。設定が無ければ何もしない）
 //   node vanish.mjs --once     設定の mode で 1 回だけ
+//   node vanish.mjs --once --offline
+//                              リレーを閉じている間（DB の復元の後など）に、待たずに全部消す。終わったら
+//                              relay と router を起動し直す
 //   node vanish.mjs --dry-run  mode によらず、件数だけを数えて 1 回で終わる（何も書かず、何も消さない）
 //
 // 環境変数: VANISH_DIR（既定はこのファイルの隣の vanish/）、STRFRY_BIN（既定 /app/strfry）、
@@ -18,8 +21,13 @@ import { createStrfry } from "./lib/strfry-cli.mjs";
 import { parseConfig, runLoop, runPass } from "./lib/vanish-job.mjs";
 
 const { values } = parseArgs({
-  options: { once: { type: "boolean" }, "dry-run": { type: "boolean" } },
+  options: {
+    once: { type: "boolean" },
+    offline: { type: "boolean" },
+    "dry-run": { type: "boolean" },
+  },
 });
+if (values.offline && !values.once) throw new Error("--offline needs --once");
 const dir =
   process.env.VANISH_DIR ??
   join(dirname(fileURLToPath(import.meta.url)), "vanish");
@@ -37,6 +45,7 @@ const deps = {
     await delay(ms, undefined, { signal: stop.signal });
   },
   signal: stop.signal,
+  offline: values.offline ?? false,
 };
 
 console.error(startupLine(import.meta.url));

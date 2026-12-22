@@ -80,8 +80,11 @@ const setup = (t, events) => {
       for (const id of ids) store.delete(id);
     },
   };
-  /** @param {Partial<import("../lib/vanish-job.mjs").Config>} config */
-  const pass = (config) =>
+  /**
+   * @param {Partial<import("../lib/vanish-job.mjs").Config>} config
+   * @param {boolean} [offline]
+   */
+  const pass = (config, offline = false) =>
     runPass(
       {
         ...DEFAULTS,
@@ -92,6 +95,7 @@ const setup = (t, events) => {
       {
         dir,
         strfry,
+        offline,
         now: () => clock.ms,
         log: (line) => lines.push(line),
         sleep: async (ms) => {
@@ -316,6 +320,21 @@ test("消すものより後に入ったイベントが無ければ、その回�
   assert.equal(report.deleted, 0);
   state.quiet = false;
   assert.equal((await pass({})).deleted, 1);
+});
+
+test("offline なら、リレーに書き込みが無くても、休まずに全部消す", async (t) => {
+  const { pass, state, order } = setup(t, [
+    ask(key(1)),
+    ...Array.from({ length: 3 }, () => ev(key(1))),
+  ]);
+  state.quiet = true;
+  const report = await pass({ batch_events: 1, settle_seconds: 0 }, true);
+  assert.equal(report.deleted, 3);
+  // 記録のファイルの時刻は偽の時計と合わないので、0 ミリ秒の待ちが入ることがある
+  assert.deepEqual(
+    order.filter((s) => s !== "sleep 0"),
+    ["delete 1", "delete 1", "delete 1"],
+  );
 });
 
 test("ギフトラップは設定したときだけ消す", async (t) => {
