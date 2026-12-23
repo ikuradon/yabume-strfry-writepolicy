@@ -1,7 +1,8 @@
 // 消去が動いているリレーに与える影響を測る。合成の大きな DB（署名は偽、import --no-verify）を作り、
-// 書き込みの OK までの時間を、消していないとき・strfry delete 1 回で全部・小分けで比べる。
+// 書き込みの OK までの時間を、消していないとき・ジョブの小分け・strfry delete 1 回で比べる。
 //
 //   HARNESS_IMAGE=... node harness/vanish/load.mjs build <件数>   DB を作る（.work/vanish-load。使い回す）
+//   node harness/vanish/load.mjs prepare                          測るための写しを作る（run の前に毎回）
 //   HARNESS_IMAGE=... node harness/vanish/load.mjs run            1 分ほどで測り、表を JSON で出す
 //
 // COLD=1 なら、消す前に DB のファイルをページキャッシュから落とす。
@@ -12,6 +13,7 @@ import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createStrfry } from "../../lib/strfry-cli.mjs";
+import { deleteInBatches } from "../../lib/vanish-job.mjs";
 import { Client, publicKeys, sh, signAll, sleep } from "./lib.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -88,10 +90,15 @@ if (mode === "build") {
   process.exit(0);
 }
 
-// 測るときは毎回同じ DB から始める（reflink できるファイルシステムなら速い）
+// 測るときは毎回同じ DB の写しから始める。写しは prepare で作り、ディスクに書き終えておく
+// （書き戻しが計測に混ざらないように）
 const run = join(work, "run");
-rmSync(run, { recursive: true, force: true });
-cpSync(join(work, "db"), run, { recursive: true });
+if (mode === "prepare") {
+  rmSync(run, { recursive: true, force: true });
+  cpSync(join(work, "db"), run, { recursive: true });
+  sh("sync", ["-f", join(run, "data.mdb")]);
+  process.exit(0);
+}
 mounts[1] = `${run}:/db`;
 const dropCache = () => {
   if (process.env.COLD !== "1") return;
@@ -173,28 +180,33 @@ try {
     await strfry.scan({ authors: [victim(i)] }, (e) => ids.push(e.id));
     return ids;
   };
-  const batches = async (
-    /** @type {string[]} */ ids,
-    /** @type {number} */ n,
-    /** @type {number} */ limit,
-  ) => {
-    /** @type {number[]} */
-    const took = [];
-    const end = performance.now() + limit;
-    let deleted = 0;
-    for (let i = 0; i < ids.length && performance.now() < end; i += n) {
-      const start = performance.now();
-      await strfry.deleteIds(ids.slice(i, i + n));
-      took.push(performance.now() - start);
-      deleted += Math.min(n, ids.length - i);
-      await sleep(Math.max(200, (took.at(-1) ?? 0) * 4));
-    }
-    took.sort((a, b) => a - b);
-    return {
-      deleted,
-      batch_median_ms: Math.round(took[took.length >> 1]),
-      batch_max_ms: Math.round(took.at(-1) ?? 0),
-    };
+  /** ジョブと同じ小分け @param {string[]} ids */
+  const asJob = async (ids) => {
+    /** @type {Record<string, any>} */
+    const report = {};
+    await deleteInBatches(
+      ids,
+      { batch_events: 100, max_batch_ms: 500, pause_ms: 200 },
+      { strfry, sleep },
+      report,
+    );
+    return report;
+  };
+  /** 小分けにしない @param {string[]} ids */
+  const atOnce = async (ids) => {
+    await strfry.deleteIds(ids);
+    return { deleted: ids.length };
+  };
+
+  /** 手で消すときのように、公開鍵で（これだけの id は 1 つの引数に入らない） */
+  const byAuthor = async () => {
+    const filter = `--filter=${JSON.stringify({ authors: [victim(3)] })}`;
+    const child = spawn("docker", [
+      ...["exec", NAME, "/app/strfry", "delete", filter],
+    ]);
+    child.stderr.resume();
+    await new Promise((resolve) => child.on("close", resolve));
+    return { deleted: PER_VICTIM };
   };
 
   await during("baseline", () => sleep(4000));
@@ -205,29 +217,20 @@ try {
         await strfry.scan({ ids: ["00".repeat(32)] }, () => {});
     },
   );
-  for (const [i, n] of [
-    [0, 100],
-    [1, 500],
-    [2, 1000],
+  for (const { name, by, n, how } of [
+    { name: "job, first deletion", by: 0, n: 100, how: asJob },
+    { name: "job, second person", by: 1, n: 500, how: asJob },
+    { name: "one strfry delete", by: 2, n: 100, how: atOnce },
+    { name: "one strfry delete", by: 4, n: 1000, how: atOnce },
+    { name: "one strfry delete", by: 3, n: PER_VICTIM, how: byAuthor },
   ]) {
-    const ids = await idsOf(i);
-    dropCache();
-    await during(`batches of ${n}`, () => batches(ids, n, 9000));
+    const ids = (await idsOf(by)).slice(0, n);
+    // 2 人目は、前の削除で木や索引の上の方のページが温まった状態から（続けて消すときの速さ）
+    if (by !== 1) dropCache();
+    await during(`${name} (${n} events)`, () => how(ids));
   }
-  dropCache();
-  await during(`one strfry delete of ${PER_VICTIM} (by author)`, async () => {
-    sh("true", []);
-    await new Promise((resolve) =>
-      spawn("docker", [
-        ...["exec", NAME, "/app/strfry", "delete"],
-        `--filter=${JSON.stringify({ authors: [victim(3)] })}`,
-      ]).on("close", resolve),
-    );
-    return { deleted: PER_VICTIM };
-  });
   relay.close();
 } finally {
   sh("docker", ["rm", "-f", NAME]);
-  rmSync(run, { recursive: true, force: true });
 }
 console.log(JSON.stringify(rows, null, 1));

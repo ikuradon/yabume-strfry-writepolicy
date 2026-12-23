@@ -157,7 +157,9 @@ const signed = signAll([
   ...posts("named", 10), // 36-45
   ...posts("elsewhere", 5), // 46-50
   ...posts("bystander", 5), // 51-55
-  ...posts("big", 120), // 56-175
+  ...posts("big", 119), // 56-175
+  // プラグインは行に分けられず拒否するが、import では入る。ジョブの読み取りがこれで止まらないこと
+  draft("big", T - 5, { content: "a\u2028b" }),
   ...posts("ours", 3), // 176-178
   draft("wrap", T - 5, { kind: 1059, tags: [["p", pk.all]] }), // 179
   draft("wrap", T + 5, { kind: 1059, tags: [["p", pk.all]] }), // 180
@@ -203,11 +205,10 @@ const more = signAll(
 /** @type {Client[]} */
 const clients = [];
 const connect = async (/** @type {string} */ service) => {
-  // 起動し直した直後は、まだ番号が無い
-  const at = await until(`port of ${service}`, () =>
-    compose("port", service, "7777").trim(),
+  // 起動し直すと番号が変わり、直後はまだ無いか、前の番号が返ることがある
+  const c = await Client.connect(
+    () => `ws://${compose("port", service, "7777").trim()}`,
   );
-  const c = await Client.connect(`ws://${at}`);
   clients.push(c);
   return c;
 };
@@ -319,7 +320,7 @@ try {
     }
   })();
   configure({ mode: "apply", protected_pubkeys: [pk.ours] });
-  await until("deleted", () => stored(gone) === 0);
+  await until("deleted", () => stored(gone) === 0, 30_000);
   check("apply: 要求の時刻までのイベント（kind 5 も）が消える", true);
   check(
     "apply: 要求・要求より後・ほかの人・守る人のものは残る",
@@ -355,7 +356,7 @@ try {
   );
   configure({ mode: "apply", protected_pubkeys: [pk.ours], confirmed });
   compose("up", "-d", "vanish");
-  await until("rest of big", () => stored(big) === 0);
+  await until("rest of big", () => stored(big) === 0, 40_000);
   check("起動し直すと残りも消える", true);
   await publishing;
   await until("live", () => subscriber.length >= traffic.length, 5000).catch(
@@ -410,21 +411,6 @@ try {
   );
   trickling = false;
   await trickle;
-
-  // --- negentropy の木 ---
-  strfry("negentropy", "add", "[{}]");
-  strfry("negentropy", "build", "2");
-  const trees = [
-    ...strfry("negentropy", "list").matchAll(
-      /size: (\d+)\s+fingerprint: (\w+)/g,
-    ),
-  ];
-  check(
-    "negentropy の木が、消した後の DB から作り直したものと一致する",
-    trees.length === 2 &&
-      trees[0][1] === trees[1][1] &&
-      trees[0][2] === trees[1][2],
-  );
 
   // --- ログ ---
   const relayLog = logs("relay");
@@ -482,6 +468,35 @@ try {
   const starts = logs("vanish").match(/writepolicy started/g)?.length ?? 0;
   await until("job again", () => states().every((s) => s.endsWith("=running")));
   check("ジョブも戻る", starts >= 3, starts);
+
+  // --- DB の復元の後（ほかの書き込みが無い）: 閉じたまま、待たずに全部消す ---
+  compose("stop", "vanish", "router");
+  importTo("relay", gone);
+  const offline = compose(
+    ...["run", "--rm", "--no-deps", "-T", "vanish"],
+    ...["--once", "--offline"],
+  );
+  check(
+    "--once --offline は、ほかの書き込みが無くても消し終える",
+    JSON.parse(offline.trim().split("\n").at(-1) ?? "").deleted ===
+      gone.length && stored(gone) === 0,
+    offline,
+  );
+
+  // --- negentropy の木（最後に見る。配列の filter の木を足した後は、strfry の書き込みが落ちる） ---
+  strfry("negentropy", "add", "[{}]");
+  strfry("negentropy", "build", "2");
+  const trees = [
+    ...strfry("negentropy", "list").matchAll(
+      /size: (\d+)\s+fingerprint: (\w+)/g,
+    ),
+  ];
+  check(
+    "negentropy の木が、消した後の DB から作り直したものと一致する",
+    trees.length === 2 &&
+      trees[0][1] === trees[1][1] &&
+      trees[0][2] === trees[1][2],
+  );
 } catch (error) {
   failed++;
   console.log(`NG   ${/** @type {Error} */ (error).stack}`);

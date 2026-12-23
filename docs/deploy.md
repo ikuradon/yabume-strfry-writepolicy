@@ -191,6 +191,8 @@ $LIVE/$R/scripts/switch-release.sh $LIVE ${PREV#releases/}
 
 戻したあとも「動いている版を確かめる」と同じく、`writepolicy started` の版が前の版になっていることを確かめる（ずれていたら前の版の入口を touch する）。
 
+消去のジョブ（docs/vanish.md）を動かしているときは、`lib/vanish.mjs` の無い版に戻さない（拒否が無くなり、消したものが戻りうる）。やむを得ず戻すなら、先に `docker compose stop vanish`。版を替えるとジョブは自分で起動し直すので、そのログの `writepolicy started: vanish.mjs rev=` も確かめる。
+
 古い版のディレクトリは、戻す必要が無くなってから消す（`readlink $LIVE/current` が指していないことを確かめて `rm -rf $LIVE/releases/<rev>`）。
 
 ## 確認したこと

@@ -134,7 +134,9 @@ test("nip70.mjs は隣の vanish/record.json にある人のイベントを、�
   writeFileSync(
     join(dir, "vanish/record.json"),
     renderRecord({
-      authors: new Map([[gone, { until: 100, request: "c".repeat(64) }]]),
+      authors: new Map([
+        [gone, { until: 100, request: "c".repeat(64), relay: "ALL_RELAYS" }],
+      ]),
       giftWraps: false,
       openRequests: null,
     }),

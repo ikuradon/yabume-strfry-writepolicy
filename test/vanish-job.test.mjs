@@ -1,16 +1,22 @@
 // 消去のジョブを、strfry の代わりの小さい店（メモリ）で動かす。本物の strfry との通しは harness/vanish/。
 
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import {
   chmodSync,
+  cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { createStrfry } from "../lib/strfry-cli.mjs";
 import { DEFAULTS, parseConfig, runLoop, runPass } from "../lib/vanish-job.mjs";
@@ -51,7 +57,7 @@ const setup = (t, events) => {
   const lines = [];
   /** @type {string[]} 起きた順 */
   const order = [];
-  const state = { quiet: false, onSleep: () => {} };
+  const state = { quiet: false, onSleep: () => {}, deleteMs: 0 };
   /** @param {any} f @param {any} e */
   const matches = (f, e) =>
     (!f.authors || f.authors.includes(e.pubkey)) &&
@@ -77,6 +83,7 @@ const setup = (t, events) => {
     },
     deleteIds: async (ids) => {
       order.push(`delete ${ids.length}`);
+      await new Promise((resolve) => setTimeout(resolve, state.deleteMs));
       for (const id of ids) store.delete(id);
     },
   };
@@ -170,6 +177,7 @@ test("refuse は記録だけを書く", async (t) => {
   assert.deepEqual(record().authors.get(key(1)), {
     until: T,
     request: request.id,
+    relay: "ALL_RELAYS",
   });
   assert.ok(store.has(post.id));
   assert.deepEqual(order, []);
@@ -229,6 +237,7 @@ test("1 人が何度も要求したら、いちばん新しい時刻を使う", 
   assert.deepEqual(record().authors.get(key(1)), {
     until: T + 10,
     request: again.id,
+    relay: "ALL_RELAYS",
   });
 });
 
@@ -286,18 +295,47 @@ test("1 人の上限を超えたら、その人の分だけ、確認されるま
   assert.ok(many.every((e) => !store.has(e.id)));
 });
 
-test("合計の上限を超えたら、誰の分も消さない。確認済みの人は数えない", async (t) => {
-  const { pass } = setup(t, [
+test("relay_urls を直したら、間違った URL で記録した人を外し、消さない", async (t) => {
+  const elsewhere = ask(key(1), T, "wss://other.example.net");
+  const { pass, store, record } = setup(t, [
+    elsewhere,
+    ev(key(1)),
+    // 新しい方の要求はよそ向き、古い方はここ向き
+    ask(key(2), T, "wss://other.example.net"),
+    ask(key(2), T - 50),
+    ev(key(2), { created_at: T - 10 }),
+    ev(key(2), { created_at: T - 60 }),
+  ]);
+  const wrong = [RELAY, "wss://other.example.net"];
+  await pass({ mode: "refuse", relay_urls: wrong });
+  assert.equal(record().authors.size, 2);
+  const report = await pass({});
+  assert.equal(report.authors_dropped, 2);
+  assert.equal(report.deleted, 1);
+  assert.deepEqual([...record().authors.keys()], [key(2)]);
+  assert.equal(record().authors.get(key(2))?.until, T - 50);
+  assert.ok(store.has(elsewhere.id));
+  assert.equal((await pass({})).authors_dropped, 0);
+});
+
+test("合計の上限を超えたら、確認済みの人の分しか消さず、残りの全員を held.json に書く", async (t) => {
+  const { pass, dir } = setup(t, [
     ...[1, 2, 3].flatMap((n) => [ask(key(n)), ev(key(n))]),
   ]);
   const report = await pass({ max_events_per_pass: 2 });
   assert.equal(report.pass_held, true);
   assert.equal(report.deleted, 0);
-  assert.equal(
-    (await pass({ max_events_per_pass: 2, confirmed: { [key(1)]: T } }))
-      .deleted,
-    3,
+  assert.equal(report.events_held, 3);
+  assert.deepEqual(
+    JSON.parse(readFileSync(join(dir, "held.json"), "utf8")),
+    [1, 2, 3].map((n) => ({ pubkey: key(n), until: T, events: 1 })),
   );
+  const confirmed = { [key(1)]: T };
+  const some = await pass({ max_events_per_pass: 1, confirmed });
+  assert.equal(some.pass_held, true);
+  assert.equal(some.deleted, 1);
+  assert.equal((await pass({ max_events_per_pass: 2 })).deleted, 2);
+  assert.ok(!existsSync(join(dir, "held.json")));
 });
 
 test("少しずつ消し、間に休む", async (t) => {
@@ -309,6 +347,24 @@ test("少しずつ消し、間に休む", async (t) => {
   assert.deepEqual(
     order.filter((s) => s.startsWith("delete") || s === "sleep 700"),
     ["delete 2", "sleep 700", "delete 2", "sleep 700", "delete 1"],
+  );
+});
+
+test("1 回の数は 10 件から始め、速ければ増やし、遅ければ減らす", async (t) => {
+  const { pass, order, state } = setup(t, [
+    ask(key(1)),
+    ...Array.from({ length: 100 }, () => ev(key(1))),
+  ]);
+  let batches = 0;
+  state.onSleep = () => {
+    if (order.at(-2)?.startsWith("delete") && ++batches === 3) {
+      state.deleteMs = 60;
+    }
+  };
+  await pass({ batch_events: 30, max_batch_ms: 50, pause_ms: 0 });
+  assert.deepEqual(
+    order.filter((s) => s.startsWith("delete")),
+    [10, 20, 30, 30, 10].map((n) => `delete ${n}`),
   );
 });
 
@@ -450,8 +506,81 @@ test("strfry のコマンドが失敗したら例外にし、公開鍵や id を
     script(`echo '{"id":"1"'`).scan({}, () => {}),
     /unreadable output/,
   );
+  // 読めない行の後も、子は最後まで動く
+  const end = join(dir, "end");
+  await assert.rejects(
+    script(`echo '{'; sleep 0.2; echo '{}'; : > ${end}`).scan({}, () => {}),
+    /unreadable output/,
+  );
+  assert.ok(existsSync(end));
+  // strfry は U+2028・U+2029 をそのまま出す
+  const content = "a\u2028b\u2029c";
+  got.length = 0;
+  await script(`printf '%s\\n' '${JSON.stringify({ content })}' '{}'`).scan(
+    {},
+    (e) => got.push(e),
+  );
+  assert.deepEqual(got, [{ content }, {}]);
   await assert.rejects(
     createStrfry({ bin: join(dir, "none") }).deleteIds(["1"]),
     /^Error: strfry delete: ENOENT$/,
   );
+});
+
+/** 版のディレクトリ r1・r2 と、r1 を指す current を作る @param {import("node:test").TestContext} t @param {object} config */
+const releases = (t, config) => {
+  const dir = mkdtempSync(join(tmpdir(), "vanish-entry-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  mkdirSync(join(dir, "r1"));
+  mkdirSync(join(dir, "r2"));
+  for (const f of ["vanish.mjs", "lib", "package.json"]) {
+    cpSync(join(root, f), join(dir, "r1", f), { recursive: true });
+  }
+  symlinkSync("r1", join(dir, "current"));
+  writeFileSync(join(dir, "config.json"), JSON.stringify(config));
+  const bin = join(dir, "strfry");
+  writeFileSync(bin, "#!/bin/sh\n", { mode: 0o755 });
+  const start = (/** @type {string[]} */ ...args) => {
+    const child = spawn(
+      process.execPath,
+      [join(dir, "current/vanish.mjs"), ...args],
+      { env: { ...process.env, VANISH_DIR: dir, STRFRY_BIN: bin } },
+    );
+    t.after(() => child.kill());
+    const run = { out: "", ended: Promise.resolve(/** @type {any} */ (null)) };
+    child.stdout.on("data", (d) => (run.out += d));
+    run.ended = new Promise((resolve) => child.on("close", resolve));
+    return run;
+  };
+  return { dir, start };
+};
+
+test("vanish.mjs は、current が別の版（ジョブの無い版でも）を指したら終わる", async (t) => {
+  const { dir, start } = releases(t, { interval_seconds: 1 });
+  const run = start();
+  const early = await Promise.race([
+    run.ended,
+    new Promise((resolve) => setTimeout(resolve, 1500, "running")),
+  ]);
+  assert.equal(early, "running");
+  symlinkSync("r2", join(dir, "next"));
+  renameSync(join(dir, "next"), join(dir, "current"));
+  assert.equal(await run.ended, 0);
+  assert.match(run.out, /\{"vanish":"new_release"\}\n$/);
+});
+
+test("vanish.mjs --once --offline は、mode が apply でなければ 1 で終わる", async (t) => {
+  for (const [mode, code] of [
+    ["refuse", 1],
+    ["apply", 0],
+  ]) {
+    const { start } = releases(t, {
+      mode,
+      relay_urls: [RELAY],
+      settle_seconds: 0,
+    });
+    const run = start("--once", "--offline");
+    assert.equal(await run.ended, code, run.out);
+  }
 });

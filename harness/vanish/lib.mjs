@@ -75,11 +75,11 @@ export const until = async (what, check, ms = 12_000) => {
 };
 
 export class Client {
-  /** @param {string} url */
+  /** @param {string | (() => string)} url 関数なら、つながるまで毎回聞き直す */
   static async connect(url) {
     const c = new Client();
-    c.ws = await until(`connect ${url}`, async () => {
-      const ws = new WebSocket(url);
+    c.ws = await until("connect", async () => {
+      const ws = new WebSocket(typeof url === "string" ? url : url());
       await new Promise((resolve, reject) => {
         ws.onopen = resolve;
         ws.onerror = reject;

@@ -22,7 +22,9 @@ const REQUEST = "c".repeat(64);
 /** @param {Partial<import("../lib/vanish.mjs").VanishRecord>} [fields] */
 const record = (fields = {}) =>
   renderRecord({
-    authors: new Map([[GONE, { until: 1000, request: REQUEST }]]),
+    authors: new Map([
+      [GONE, { until: 1000, request: REQUEST, relay: "ALL_RELAYS" }],
+    ]),
     giftWraps: false,
     openRequests: null,
     ...fields,
@@ -95,14 +97,17 @@ test("要求が名指しするもの", () => {
       ["relay", "wss://x.example"],
       ["relay", "ALL_RELAYS"],
     ]),
-    "all_relays",
+    "ALL_RELAYS",
   );
-  assert.equal(reach([["relay", "wss://Relay.example.com/"]]), "relay");
-  assert.equal(reach([["relay", "all_relays"]]), "other");
-  assert.equal(reach([["r", "ALL_RELAYS"]]), "other");
-  assert.equal(reach([["relay"], ["relay", 1], null, "relay"]), "other");
-  assert.equal(reach([]), "other");
-  assert.equal(reach(undefined), "other");
+  assert.equal(
+    reach([["relay", "wss://Relay.example.com/"]]),
+    "relay.example.com",
+  );
+  assert.equal(reach([["relay", "all_relays"]]), null);
+  assert.equal(reach([["r", "ALL_RELAYS"]]), null);
+  assert.equal(reach([["relay"], ["relay", 1], null, "relay"]), null);
+  assert.equal(reach([]), null);
+  assert.equal(reach(undefined), null);
 });
 
 test("記録が無ければ何もしない", (t) => {
@@ -200,7 +205,11 @@ test("一度も読めていなければ誰も拒否せず、公開鍵を出さ�
 test("記録の書き方と読み方は対になる", () => {
   const text = record({ giftWraps: true, openRequests: new Set(["b", "a"]) });
   const parsed = parseRecord(text);
-  assert.deepEqual(parsed.authors.get(GONE), { until: 1000, request: REQUEST });
+  assert.deepEqual(parsed.authors.get(GONE), {
+    until: 1000,
+    request: REQUEST,
+    relay: "ALL_RELAYS",
+  });
   assert.equal(renderRecord(parsed), text);
   for (const bad of ["null", "[]", '{"version":2}', '{"version":1}']) {
     assert.throws(() => parseRecord(bad), bad);
