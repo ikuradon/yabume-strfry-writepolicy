@@ -14,6 +14,7 @@ import { runPlugin } from "./lib/plugin-io.mjs";
 import { startupLine } from "./lib/revision.mjs";
 import { createWritePolicy } from "./lib/policy.mjs";
 import { createRateLimit } from "./lib/rate-limit.mjs";
+import { createVanishCheck } from "./lib/vanish.mjs";
 import { createGeoIpFailureLogger } from "./log.mjs";
 
 const appDir = dirname(fileURLToPath(import.meta.url));
@@ -39,6 +40,7 @@ const decide = createWritePolicy({
   lookupCountry,
   peekAsn,
   peekCountry,
+  vanish: createVanishCheck({ path: join(appDir, "vanish", "record.json") }),
 });
 
 console.error(startupLine(import.meta.url));

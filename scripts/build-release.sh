@@ -7,7 +7,7 @@
 # git で読めるコミット（先に git -C LIVE fetch しておく）。
 #
 # - 一時ディレクトリ（LIVE/releases/.build-*）に git archive で中身を出し、node_modules を入れ、
-#   maxmind と .env を LIVE のものへの相対リンクにして、最後に rename で releases/<rev> にする
+#   maxmind・.env・vanish を LIVE のものへの相対リンクにして、最後に rename で releases/<rev> にする
 #   （releases/<rev> が見えた時点で中身は揃っている）。
 # - node_modules は既定で LIVE/node_modules をコピーする（package-lock.json の実行時の依存が LIVE と
 #   同じであることを確かめてから）。違う場合は --npm-ci で、本番のイメージの npm を使って入れる。
@@ -81,6 +81,9 @@ fi
 rm -rf "$TMP/maxmind"
 ln -s ../../maxmind "$TMP/maxmind"
 ln -s ../../.env "$TMP/.env"
+# 消えた人の記録（NIP-62。docs/vanish.md）。LIVE/vanish が無ければリンクの先が無いだけで、何も変わらない
+rm -rf "$TMP/vanish"
+ln -s ../../vanish "$TMP/vanish"
 
 for f in "${ENTRIES[@]}"; do
   [ -f "$TMP/$f" ] || continue

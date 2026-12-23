@@ -8,6 +8,9 @@ node_modules
 /current
 /.current.new
 
+# 消えた人の記録と設定（公開鍵が入る。docs/vanish.md）
+/vanish
+
 # 計測のハーネス（harness/）が書き出す strfry のソースと結果、TMPDIR
 /harness/.work/
 /.tmp/

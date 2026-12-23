@@ -1,8 +1,13 @@
 // nip70.mjs（router の pluginUp などに使う軽い入口）を実際に子プロセスで動かす。
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { PluginProcess } from "./support/plugin-process.mjs";
+import { renderRecord } from "../lib/vanish.mjs";
+import { PluginProcess, ROOT } from "./support/plugin-process.mjs";
 
 const req = (
   /** @type {object} */ event,
@@ -117,4 +122,39 @@ test("nip70.mjs は router で写さないイベントだけを reject し、ほ
     p.stderr[0],
     /^writepolicy started: nip70\.mjs rev=unknown dir=\/.+$/,
   );
+});
+
+test("nip70.mjs は隣の vanish/record.json にある人のイベントを、どちらの向きでも reject する（NIP-62）", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "nip70-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  for (const f of ["nip70.mjs", "log.mjs"]) cpSync(join(ROOT, f), join(dir, f));
+  cpSync(join(ROOT, "lib"), join(dir, "lib"), { recursive: true });
+  mkdirSync(join(dir, "vanish"));
+  const gone = "b".repeat(64);
+  writeFileSync(
+    join(dir, "vanish/record.json"),
+    renderRecord({
+      authors: new Map([
+        [gone, { until: 100, request: "c".repeat(64), relay: "ALL_RELAYS" }],
+      ]),
+      giftWraps: false,
+      openRequests: null,
+    }),
+  );
+  const lines = ["Stored", "Stream"].flatMap((type) => [
+    req(ev("1", { created_at: 100 }), type),
+    req(ev("2", { created_at: 101 }), type),
+    req(ev("3", { created_at: 100, kind: 62 }), type),
+  ]);
+  const out = execFileSync(process.execPath, [join(dir, "nip70.mjs")], {
+    input: lines.join("\n") + "\n",
+    encoding: "utf8",
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  const expected = [
+    '{"id":"1","action":"reject","msg":"blocked: the author requested to vanish (NIP-62)"}',
+    '{"id":"2","action":"accept"}',
+    '{"id":"3","action":"accept"}',
+  ];
+  assert.deepEqual(out.trim().split("\n"), [...expected, ...expected]);
 });
