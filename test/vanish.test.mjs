@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pubkeyDenyList } from "../lib/config.mjs";
 import { createWritePolicy } from "../lib/policy.mjs";
 import {
   MSG_VANISHED,
@@ -268,8 +269,7 @@ test("policy: どの経路の書き込みも拒否し、要求は今まで通り
 test("policy: accept_requests_from_anywhere なら、このリレーへの要求をどこからでも受け付ける", async (t) => {
   const { check, path } = setup(t);
   writeFileSync(path, record({ openRequests: new Set(["relay.example.com"]) }));
-  const denied =
-    "3899d9c7ff699f188b2f831b4fd6045745ba772e69d3ee38b04befd9f01ef857"; // 拒否リスト
+  const [denied] = Object.keys(pubkeyDenyList);
   const to = (/** @type {string} */ url, kind = 62) =>
     req(ev({ kind, pubkey: denied, tags: [["relay", url]] }));
   const decide = policy(check);

@@ -14,7 +14,7 @@ strfry の DB ──(kind 62 を読む)──> vanish.mjs ──書く──> va
 
 - **従う要求**: `relay` タグが `ALL_RELAYS` か、設定の `relay_urls` のどれか。URL は、大文字小文字・`ws`/`wss`・既定のポート・末尾の `/` と点・クエリの違いを無視して比べる（検索（Argus）の `relay_url_key` と同じ規則。片方だけを変えない）。
 - **消す範囲**: その公開鍵が作った、`created_at` が要求の `created_at` 以下のイベント。kind 5 も消す。要求が複数あれば、いちばん新しい時刻まで。kind 62 は控えとして消さない。要求より後のイベントは残り、これからも受け付ける。
-- **記録**（`record.json`）: 公開鍵、時刻、いちばん新しい要求の id と名指ししたもの（`ALL_RELAYS` か URL）。要求が DB から無くなっても（期限切れなど）、記録は残る。書くのはジョブだけ。外れるのは、`protected_pubkeys` に入れた人と、`relay_urls` から外した URL だけを名指ししていた人（URL の書き間違いを直せば、間違って記録した人は消されない）。**リレーの名前を変えたときは、前の URL も `relay_urls` に残す**。
+- **記録**（`record.json`）: 公開鍵、時刻、いちばん新しい要求の id と名指ししたもの（`ALL_RELAYS` か URL）。要求が DB から無くなっても（期限切れなど）、記録は残る。書くのはジョブだけ。外れるのは、`protected_pubkeys` に入れた人と、`relay_urls` から外した URL だけを名指ししていた人（URL の書き間違いを直せば、間違って記録した人は消されない）。**リレーの名前を変えたときは、前の URL も `relay_urls` に残す**。正しい URL を書き間違えると、その URL で要求した人の拒否が解けるので、`relay_urls` を変えるときは先に `dry_run` で `authors_dropped` が 0 なのを確かめる。
 - **プラグインは記録を読むだけで、通ったイベントからは学ばない**。router の受信（`pluginDown`）には署名を確かめる前のイベントが来るので、偽の要求で他人の書き込みを止められてしまうため。ジョブは strfry が検証して保存した要求を読む（`strfry import --no-verify` で入れたものは検証されていないので、この DB には使わない）。
 - **拒否が先、消去が後**: プラグインは 1 秒に 1 回まで記録の変化を見る。ジョブは記録を書いてから `settle_seconds` 待って消し始める。毎回、記録の全員について残りを探すので、行き違いで入ったものも次の回で消える。
 
@@ -37,7 +37,7 @@ DB をバックアップから戻したときは、記録（`vanish/`）があ�
 
 ### kind 5 と要求
 
-要求に対する kind 5 は効かない（NIP-62）。strfry 自身は kind 5 で kind 62 を消してしまうので、記録にある要求への kind 5 は `app.mjs` が拒否する。要求が保存されてからジョブが読むまで（既定で最大 1 分）に届いた kind 5 は、要求を取り消せてしまう。
+要求に対する kind 5 は効かない（NIP-62）。strfry 自身は kind 5 で kind 62 を消してしまうので、記録にある要求への kind 5 は `app.mjs` が拒否する。ジョブが要求を読むのは各回の始めだけなので、新しい要求に従い始めるのは、動いている回が終わって `interval_seconds` が過ぎた後になる（ふだんは 1 分あまり。大量に消している回の間は、数時間のこともある）。それまでに届いた kind 5 は、要求を取り消せてしまう。
 
 ## 設定
 
@@ -106,7 +106,7 @@ relay が落ちて Docker が起動し直したとき、同じ PID 名前空間�
 
 ジョブは標準出力に JSON を 1 行ずつ出す。件数だけで、公開鍵・id・本文は出さない。同じ結果は 1 時間に 1 回だけ出すので、**1 時間あまり何も出なければ、ジョブが止まっている**。
 
-- `{"vanish":"pass", ...}`: `requests_*`（要求の数）、`authors`（記録の人数）、`authors_with_events`・`events`・`largest_author_events`（今消えるはずの件数）、`authors_held`・`events_held`・`pass_held`（確認待ち）、`authors_dropped`（`relay_urls` から外れて記録から除いた人数）、`deleted`、`slowest_batch_ms`。`waiting_for_newer_event` は、番号の使い回し（下）を避けるために待っている。
+- `{"vanish":"pass", ...}`: `requests_*`（要求の数）、`authors`（記録の人数）、`authors_with_events`・`events`・`largest_author_events`（今消えるはずの件数）、`authors_held`・`events_held`・`pass_held`（確認待ち）、`authors_dropped`（`relay_urls` から外れて記録から除いた人数。その回にだけ出る。0 でなければ警報にする）、`deleted`、`slowest_batch_ms`。`waiting_for_newer_event` は、番号の使い回し（下）を避けるために待っている。
 - `{"vanish":"recorded"}`: 記録が変わった。`{"vanish":"error"}`: その回は失敗した。次の回でやり直す。
 
 確認待ちがあれば、`vanish/held.json` に公開鍵・時刻・件数がある（`pass_held` なら、確認済みでない全員）。見て、消してよければ `confirmed` に書く。`pass_held` は、全員を見たうえで `max_events_per_pass` を上げてもよい。確認待ちの間も、その人のイベントは毎回数え直す（読み取りの負荷が残る）ので、長く置くなら `interval_seconds` を延ばす。
