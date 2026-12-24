@@ -2,7 +2,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { handleLine } from "../lib/plugin-io.mjs";
+import { PassThrough } from "node:stream";
+import { handleLine, runPlugin } from "../lib/plugin-io.mjs";
 import { PluginProcess } from "./support/plugin-process.mjs";
 
 /** @param {string} line @param {import("../lib/plugin-io.mjs").Decide} decide */
@@ -42,6 +43,13 @@ test("id が取れない要求には、すぐ id の無いエラー行を返す"
   ]) {
     assert.deepEqual((await run(line, accept)).out, [INVALID], line);
   }
+});
+
+test("JSON として読めない行でも、文字列として id が取れれば、その id で reject する", async () => {
+  const cut = requestWith("x", '\\",\\"id\\":\\"wrong').slice(0, -1);
+  assert.deepEqual((await run(cut, accept)).out, [
+    '{"id":"x","action":"reject","msg":"error: invalid request"}\n',
+  ]);
 });
 
 test("id があれば、判断の途中の例外でも reject で応答する", async () => {
@@ -108,6 +116,11 @@ for (const entry of ["app.mjs", "nip70.mjs"]) {
         }),
       );
       assert.deepEqual(out, ['{"id":"y","action":"accept"}']);
+      for (const text of ["\u2028", "\u2029"]) {
+        assert.deepEqual(await ask(requestWith("u", text)), [
+          '{"id":"u","action":"accept"}',
+        ]);
+      }
       if (entry === "app.mjs") {
         // 旧実装はここで落ちていた（GeoIP が IP として読めない値で例外）
         const crashed = await ask(
@@ -127,6 +140,91 @@ for (const entry of ["app.mjs", "nip70.mjs"]) {
     }
   });
 }
+
+// strfry（taocpp/json）は 0x20 未満と 0x7f だけをエスケープし、ほかは生の UTF-8 で書く
+const SPECIAL = [
+  ...["\u2028", "\u2029", "\u0085", "\u00a0", "\ufeff", "\ufffe", "\u200b"],
+  ...["\r", "\n", "\r\n", "\v", "\f", "\0", "\x1e", "\x7f", "\t", "\b"],
+  ...['"', "\\", "\\n", "\\u2028", "é", "あ", "😀", "\u2028\u2029\u2028"],
+];
+
+/** @param {string} id @param {string} text 本文とタグに入れる文字列 */
+const requestWith = (id, text) =>
+  JSON.stringify({
+    event: {
+      content: `${text}a${text}b${text}`,
+      created_at: 1,
+      id,
+      kind: 1,
+      pubkey: "p",
+      sig: "s",
+      tags: [["t", text], [text]],
+    },
+    receivedAt: 1,
+    sourceInfo: "127.0.0.1",
+    sourceType: "IP4",
+    type: "new",
+  }).replaceAll("\x7f", "\\u007f");
+
+/**
+ * runPlugin に chunks を渡し、判断に届いた要求と、応答の行を返す。
+ * @param {Iterable<Buffer>} chunks
+ */
+const feed = async (chunks) => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  /** @type {any[]} */
+  const seen = [];
+  runPlugin(
+    (req) => {
+      seen.push(req);
+      return { action: "accept" };
+    },
+    { input, output },
+  );
+  for (const chunk of chunks) {
+    input.write(chunk);
+    await new Promise((resolve) => setImmediate(resolve)); // 1 つずつ data になる
+  }
+  input.end();
+  await new Promise((resolve) => setImmediate(resolve));
+  output.end();
+  const out = Buffer.concat(await output.toArray()).toString();
+  return { seen, out };
+};
+
+test("本文やタグにどの文字があっても、1 件の要求を 1 件として読む", async () => {
+  const lines = SPECIAL.map((text, i) => requestWith(`e${i}`, text));
+  const { seen, out } = await feed([Buffer.from(lines.join("\n") + "\n")]);
+  assert.deepEqual(
+    seen,
+    lines.map((line) => JSON.parse(line)),
+  );
+  assert.equal(
+    out,
+    SPECIAL.map((_, i) => `{"id":"e${i}","action":"accept"}\n`).join(""),
+  );
+});
+
+test("要求がどこで切れて届いても（文字の途中でも）同じに読む", async () => {
+  const lines = ["\u2028", "あ\u2029😀", "\r\n"].map((text, i) =>
+    requestWith(`e${i}`, text),
+  );
+  const bytes = Buffer.from(lines.join("\n") + "\n");
+  const whole = lines.map((line) => JSON.parse(line));
+  for (const size of [1, 2, 3, 5, 7, 64]) {
+    const chunks = [];
+    for (let i = 0; i < bytes.length; i += size) {
+      chunks.push(bytes.subarray(i, i + size));
+    }
+    assert.deepEqual((await feed(chunks)).seen, whole, `size ${size}`);
+  }
+});
+
+test("改行の無い最後の行と、空の行にも 1 つずつ応答する", async () => {
+  const { out } = await feed([Buffer.from(`\n${requestWith("e", "x")}`)]);
+  assert.equal(out, `${INVALID}{"id":"e","action":"accept"}\n`);
+});
 
 test("判断の途中の例外のあとも rate limit の状態を保つ（旧版はプロセスが落ちて失っていた）", async () => {
   const { createWritePolicy } = await import("../lib/policy.mjs");
