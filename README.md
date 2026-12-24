@@ -22,6 +22,7 @@ strfry は入口のファイルの mtime が変わると自動で読み直す。
 - `lib/router.mjs` router で写さないイベントの検査（NIP-70・一時イベント・relay-local・DM。docs/router.md）
 - `lib/vanish.mjs` 消去の要求（NIP-62）をした人のイベントの検査。`lib/vanish-job.mjs`・`lib/strfry-cli.mjs` は消去のジョブ（docs/vanish.md）
 - `lib/plugin-io.mjs` strfry との入出力（1 行 1 件の JSON）と監査ログ
+- `lib/lines.mjs` strfry の出力を `\n` だけで行に分ける（プラグインの入力と、消去のジョブの `strfry scan`）
 - `lib/geoip.mjs`・`lib/local-ip.mjs`・`lib/passport.mjs`・`lib/rate-limit.mjs` 外部（GeoLite2・ip-cidr・Redis・rate-limiter-flexible）
 - `log.mjs` 監査ログと GeoIP の失敗ログの組み立て
 - `test/legacy/` 旧実装（d4183db）の写し。新旧比較テスト用で、手を入れない
