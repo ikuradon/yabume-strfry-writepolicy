@@ -75,6 +75,9 @@ const EMBED = JSON.stringify({ id: "e", kind: 1, tags: [["-"]], content: "" });
 /** strfry の文字列検索に掛からない、整形した埋め込み */
 const PRETTY_EMBED = JSON.stringify(JSON.parse(EMBED), null, 2);
 
+/** strfry がエスケープせずに渡す、行の区切りとみなされうる文字 */
+const SEPARATORS = { content: "a\u2028b\u2029c", tags: [["t", "\u2028"]] };
+
 /** @type {Array<[string, string]>} 要求と、期待する応答 */
 const nip70Cases = [
   [req("n1", {}, "Stored", ""), res("n1")],
@@ -91,6 +94,7 @@ const nip70Cases = [
     req("n8", { kind: 6, content: PRETTY_EMBED }, "Stored", ""),
     res("n8", REPOST),
   ],
+  [req("n9", SEPARATORS, "Stored", ""), res("n9")],
   ['{"type":"new","event":null}', INVALID],
 ];
 
@@ -112,6 +116,7 @@ const appCases = [
     req("a6", { kind: 6, content: PRETTY_EMBED }, "IP4", "127.0.0.1"),
     res("a6", REPOST),
   ],
+  [req("a8", SEPARATORS, "IP4", "127.0.0.1"), res("a8")],
   ['{"type":"new","event":null}', INVALID],
 ];
 /**

@@ -158,7 +158,7 @@ const signed = signAll([
   ...posts("elsewhere", 5), // 46-50
   ...posts("bystander", 5), // 51-55
   ...posts("big", 119), // 56-175
-  // プラグインは行に分けられず拒否するが、import では入る。ジョブの読み取りがこれで止まらないこと
+  // ジョブの読み取りが、U+2028 で切れて止まらないこと
   draft("big", T - 5, { content: "a\u2028b" }),
   ...posts("ours", 3), // 176-178
   draft("wrap", T - 5, { kind: 1059, tags: [["p", pk.all]] }), // 179
@@ -195,6 +195,24 @@ const [requestOfAll] = signed.slice(182, 183);
 const undo = signAll([
   draft("all", now, { kind: 5, tags: [["e", requestOfAll.id]] }),
 ])[0];
+
+// U+2028・U+2029 を含むもの（strfry はエスケープせずにプラグインへ渡す）
+const separators = signAll([
+  draft("bystander", now, {
+    content: "a\u2028b\u2029c",
+    tags: [["t", "\u2028"]],
+  }),
+  draft("bystander", now - 1, { content: "\u2028 by the router \u2029" }),
+  draft("bystander", now - 2, {
+    content: "protected \u2028",
+    tags: [["-"]],
+  }),
+  draft("bystander", now, {
+    kind: 6,
+    content: JSON.stringify({ tags: [["-"]], content: "\u2028" }, null, 1),
+  }),
+  draft("all", T - 55, { content: "vanished \u2028" }),
+]);
 
 const more = signAll(
   Array.from({ length: 60 }, (_, i) =>
@@ -295,6 +313,45 @@ try {
     undone,
   );
   check("refuse は何も消さない", stored(first) === first.length);
+
+  // --- U+2028・U+2029 を含むイベント ---
+  const [plain, viaRouter, protectedOne, repost, vanished] = separators;
+  const plainOk = await relay.publish(plain);
+  check(
+    "U+2028 を含むイベントを受け付け、そのまま返す",
+    plainOk.ok &&
+      (await relay.query({ ids: [plain.id] }))[0]?.content === plain.content,
+    plainOk,
+  );
+  const repostOk = await relay.publish(repost);
+  check(
+    "U+2028 を含む、保護イベントの埋め込みを拒否する（NIP-70）",
+    !repostOk.ok && repostOk.msg.includes("reposts can't embed"),
+    repostOk,
+  );
+  const vanishedOk = await relay.publish(vanished);
+  check(
+    "U+2028 を含む、消えた人のイベントを拒否する（NIP-62）",
+    !vanishedOk.ok && vanishedOk.msg.includes("NIP-62"),
+    vanishedOk,
+  );
+  await until("up", async () => {
+    return (await peer.query({ ids: [plain.id] })).length === 1;
+  }).catch(() => {});
+  check(
+    "U+2028 を含むイベントを router が送る",
+    (await peer.query({ ids: [plain.id] })).length === 1,
+  );
+  importTo("peer", [protectedOne, viaRouter]);
+  await until("down", () => stored([viaRouter]) === 1).catch(() => {});
+  check("U+2028 を含むイベントを router が受け取る", stored([viaRouter]) === 1);
+  check(
+    "U+2028 を含む保護イベントを router が受け取らない（NIP-70）",
+    stored([protectedOne]) === 0 &&
+      logs("router").includes(
+        `pluginDown blocked event ${protectedOne.id}: blocked: event marked as protected`,
+      ),
+  );
 
   // --- 相手のリレーから戻ってくるもの・偽の要求 ---
   await peer.publishAll([byRouter, byZap]);
@@ -435,6 +492,21 @@ try {
     !vanishLines().some((l) => l.vanish === "error"),
     vanishLines().filter((l) => l.vanish === "error"),
   );
+
+  // --- プラグインが起動し直していないこと（router は、受信 2 つと送信 1 つ） ---
+  for (const [service, plugins] of /** @type {const} */ ([
+    ["relay", 1],
+    ["router", 3],
+  ])) {
+    const log = logs(service);
+    const starts = log.match(/Setting up write policy plugin/g)?.length;
+    const errors = log.match(/Plugin error.*/g) ?? [];
+    check(
+      `${service}: プラグインのエラーも起動し直しも無い`,
+      starts === plugins && errors.length === 0,
+      { starts, errors },
+    );
+  }
 
   // --- relay が落ちて、Docker が起動し直す ---
   const pid = sh("docker", [
