@@ -141,7 +141,7 @@ for (const entry of ["app.mjs", "nip70.mjs"]) {
   });
 }
 
-// strfry（taocpp/json）は 0x20 未満と 0x7f だけをエスケープし、ほかは生の UTF-8 で書く
+// strfry（taocpp/json）は "・\・0x20 未満・0x7f だけをエスケープし、ほかは生の UTF-8 で書く
 const SPECIAL = [
   ...["\u2028", "\u2029", "\u0085", "\u00a0", "\ufeff", "\ufffe", "\u200b"],
   ...["\r", "\n", "\r\n", "\v", "\f", "\0", "\x1e", "\x7f", "\t", "\b"],
