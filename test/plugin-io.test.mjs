@@ -52,6 +52,19 @@ test("JSON として読めない行でも、文字列として id が取れれ�
   ]);
 });
 
+test("長すぎる id は、応答が strfry の読み取りの 1 回分（8191 バイト）を超えないよう、無いものとして扱う", async () => {
+  const long = ["x".repeat(9000), "\u0001".repeat(300), ["x".repeat(2000)]].map(
+    (id) => JSON.stringify({ event: { content: "", id } }),
+  );
+  for (const line of [...long, long[0].slice(0, -1)]) {
+    assert.deepEqual((await run(line, accept)).out, [INVALID]);
+  }
+  const id = "あ".repeat(1000);
+  const { out } = await run(JSON.stringify({ event: { id } }), accept);
+  assert.equal(JSON.parse(out[0]).id, id);
+  assert.ok(Buffer.byteLength(out[0]) < 8191);
+});
+
 test("id があれば、判断の途中の例外でも reject で応答する", async () => {
   const line = '{"type":"new","event":{"id":"x","tags":"oops"}}';
   const { out, err } = await run(
