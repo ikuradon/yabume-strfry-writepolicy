@@ -37,7 +37,8 @@ fi
 echo "== smoke $R"
 if ! docker run --rm --network "$NETWORK" -v "$LIVE:/writepolicy:ro" \
   --entrypoint node "$IMAGE" "/writepolicy/$R/scripts/smoke.mjs" \
-  --app "/writepolicy/$R/app.mjs" --nip70 "/writepolicy/$R/nip70.mjs" --redis; then
+  --app "/writepolicy/$R/app.mjs" --nip70 "/writepolicy/$R/nip70.mjs" \
+  --directory "/writepolicy/$R/directory.mjs" --redis; then
   echo "NG smoke failed; current is NOT switched (still $(readlink "$LIVE/current" 2>/dev/null || echo none))" >&2
   exit 1
 fi

@@ -47,7 +47,12 @@ const git = (cwd, ...args) =>
 const makeLive = ({ lock = LOCK, liveLock = lock } = {}) => {
   const live = mkdtempSync(join(tmpdir(), "live-"));
   git(live, "init", "-q");
-  for (const f of ["app.mjs", "nip70.mjs", "start-without-chat.sh"]) {
+  for (const f of [
+    "app.mjs",
+    "nip70.mjs",
+    "directory.mjs",
+    "start-without-chat.sh",
+  ]) {
     writeFileSync(join(live, f), "#!/bin/sh\n");
     chmodSync(join(live, f), 0o755);
   }

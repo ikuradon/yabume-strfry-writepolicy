@@ -1,0 +1,65 @@
+# ディレクトリ（プロフィール・フォロー・リレーの一覧だけを集めるリレー）の通し試験。
+# harness/vanish/directory.mjs が動かす。サービスの書き方は docs/directory.md の例と同じ。DB・設定・記録は
+# すべて .work の中の使い捨て。
+name: wp-directory-e2e
+
+x-directory: &directory
+  image: ${DIRECTORY_IMAGE:?}
+  user: ${HARNESS_USER:?}
+  environment:
+    STRFRY_CONFIG: /etc/strfry.conf
+  restart: unless-stopped
+  healthcheck: { disable: true }
+  stop_grace_period: 5s
+  volumes: &volumes
+    - ${WORK:?}/db:/db
+    - ${WORK}/relay.conf:/etc/strfry.conf:ro
+    - ${WORK}/router.conf:/etc/router.conf:ro
+    # 版は元のリレーと同じものを使い、記録（vanish/）だけを自分のものにする
+    - ${WORK}/live:/writepolicy:ro
+    - ${WORK}/vanish:/writepolicy/vanish:ro
+    - /dev/null:/writepolicy/.env:ro
+
+services:
+  relay:
+    <<: *directory
+    entrypoint: ["/app/strfry"]
+    command: ["relay"]
+    ports: ["127.0.0.1::7777"]
+
+  router:
+    <<: *directory
+    entrypoint: ["/app/strfry"]
+    command: ["router", "/etc/router.conf"]
+    pid: service:relay
+    depends_on: { relay: { condition: service_started, restart: true } }
+
+  vanish:
+    <<: *directory
+    entrypoint: ["node", "/writepolicy/current/vanish.mjs"]
+    command: []
+    pid: service:relay
+    network_mode: none
+    depends_on: { relay: { condition: service_started, restart: true } }
+    environment:
+      STRFRY_CONFIG: /etc/strfry.conf
+      VANISH_DIR: /vanish
+      STRFRY_ARGS: "" # 1.0.4 には --set が無い
+    volumes:
+      - ${WORK}/db:/db
+      - ${WORK}/relay.conf:/etc/strfry.conf:ro
+      - ${WORK}/live:/writepolicy:ro
+      - /dev/null:/writepolicy/.env:ro
+      - ${WORK}/vanish:/vanish
+
+  # 要求を集めている元のリレー（ほかの版の strfry。プラグインなし）
+  source:
+    image: ${HARNESS_IMAGE:?}
+    user: ${HARNESS_USER}
+    environment:
+      STRFRY_CONFIG: /etc/strfry.conf
+    stop_grace_period: 5s
+    ports: ["127.0.0.1::7777"]
+    volumes:
+      - ${WORK}/source-db:/db
+      - ${WORK}/source.conf:/etc/strfry.conf:ro

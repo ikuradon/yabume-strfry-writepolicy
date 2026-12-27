@@ -3,7 +3,8 @@
 // 1 件ずつ要求して応答を照合する。1 件でも違えば（または期限内に応答が無ければ）そこで止めて 1 で終わる。
 // 本番のイメージの node でそのまま動く（--redis のときだけ、入口の版の node_modules の dotenv を使う）。
 //
-//   node scripts/smoke.mjs --app <app.mjs のコマンド> --nip70 <nip70.mjs のコマンド> [--redis]
+//   node scripts/smoke.mjs --app <app.mjs のコマンド> --nip70 <nip70.mjs のコマンド> \
+//     --directory <directory.mjs のコマンド> [--redis]
 //
 // --redis を付けると、Redis に問い合わせる経路（国内・海外の IP からの書き込み）も確かめる
 // （Redis に届くネットワークで動かすこと）。その前に、app.mjs と同じ .env（dotenv で読む）の
@@ -23,6 +24,7 @@ const { values } = parseArgs({
   options: {
     app: { type: "string" },
     nip70: { type: "string" },
+    directory: { type: "string" },
     redis: { type: "boolean", default: false },
     timeout: { type: "string", default: "5000" },
   },
@@ -95,6 +97,17 @@ const nip70Cases = [
     res("n8", REPOST),
   ],
   [req("n9", SEPARATORS, "Stored", ""), res("n9")],
+  ['{"type":"new","event":null}', INVALID],
+];
+
+const KIND = "blocked: the kind of the event is not in the whitelist";
+/** @type {Array<[string, string]>} */
+const directoryCases = [
+  [req("d1", { ...SEPARATORS, kind: 0 }, "Stream", "wss://x"), res("d1")],
+  [req("d2", { kind: 3 }, "IP4", "192.0.2.1"), res("d2")],
+  [req("d3", { kind: 10002 }, "IP4", "192.0.2.1"), res("d3")],
+  [req("d4", { kind: 62 }, "Stream", "wss://x"), res("d4")],
+  [req("d5", {}, "IP4", "192.0.2.1"), res("d5", KIND)],
   ['{"type":"new","event":null}', INVALID],
 ];
 
@@ -287,6 +300,7 @@ const check = async (command, cases, { redis = false } = {}) => {
 
 let ok = true;
 if (values.nip70) ok = (await check(values.nip70, nip70Cases)) && ok;
+if (ok && values.directory) ok = await check(values.directory, directoryCases);
 if (ok && values.app && values.redis) ok = await pingRedis(values.app);
 if (ok && values.app) {
   ok = await check(

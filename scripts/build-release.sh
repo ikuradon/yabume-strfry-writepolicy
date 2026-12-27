@@ -12,7 +12,7 @@
 # - node_modules は既定で LIVE/node_modules をコピーする（package-lock.json の実行時の依存が LIVE と
 #   同じであることを確かめてから）。違う場合は --npm-ci で、本番のイメージの npm を使って入れる。
 # - 版のコミットを REVISION に書く（プラグインは起動時に自分の版を stderr に 1 行出す）。
-# - 入口（app.mjs・nip70.mjs・start-without-chat.sh）の mtime を今にする。strfry は入口の mtime が
+# - 入口（app.mjs・nip70.mjs・directory.mjs・start-without-chat.sh）の mtime を今にする。strfry は入口の mtime が
 #   変わったときにプラグインを起動し直すので、切り替えたときに必ず読み直されるようにするため。
 set -euo pipefail
 
@@ -27,7 +27,7 @@ MODE=${3:-}
 IMAGE=${IMAGE:-local/strfry:custom}
 RELEASES="$LIVE/releases"
 DEST="$RELEASES/$SHORT"
-ENTRIES=(app.mjs nip70.mjs start-without-chat.sh)
+ENTRIES=(app.mjs nip70.mjs directory.mjs start-without-chat.sh)
 
 if [ -e "$DEST" ]; then
   echo "already exists: $DEST" >&2
