@@ -176,7 +176,7 @@ docker compose logs --since $SINCE strfry-relay strfry-router \
 付け替えと strfry の起動が重なると（strfry はプラグインを起動してから入口の mtime を記録するので、その間に付け替わると）、**前の版で動いているのに新しい版の mtime が記録され、以後読み直されない**ことがありうる。上で `$SINCE` 以降に前の版（`$PREV` のコミット）の `writepolicy started` が出ていたら、新しい版の入口の mtime を変えて全部のプラグインをもう一度読み直させる（中身は変わらない）:
 
 ```sh
-touch $LIVE/$R/app.mjs $LIVE/$R/nip70.mjs $LIVE/$R/directory.mjs \
+touch -c $LIVE/$R/app.mjs $LIVE/$R/nip70.mjs $LIVE/$R/directory.mjs \
   && SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ) && sleep 60 \
   && docker compose logs --since $SINCE strfry-relay strfry-router | grep -oE 'writepolicy started: [^ ]+ rev=[^ ]+' | sort | uniq -c
 ```
