@@ -584,3 +584,22 @@ test("vanish.mjs --once --offline は、mode が apply でなければ 1 で終�
     assert.equal(await run.ended, code, run.out);
   }
 });
+
+test("STRFRY_ARGS で、strfry のコマンドの前に付ける引数を変えられる", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "strfry-args-"));
+  t.after(() => {
+    delete process.env.STRFRY_ARGS;
+    rmSync(dir, { recursive: true });
+  });
+  const bin = join(dir, "strfry");
+  writeFileSync(bin, `#!/bin/sh\necho "[$#,\\"$1\\"]"\n`, { mode: 0o755 });
+  const first = async () => {
+    /** @type {any[]} */
+    const got = [];
+    await createStrfry({ bin }).scan({}, (line) => got.push(line));
+    return got[0];
+  };
+  assert.deepEqual(await first(), [4, "--set"]);
+  process.env.STRFRY_ARGS = "";
+  assert.deepEqual(await first(), [2, "scan"]);
+});

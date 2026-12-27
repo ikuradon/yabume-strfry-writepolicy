@@ -9,7 +9,7 @@
 //   node vanish.mjs --dry-run  mode によらず、件数だけを数えて 1 回で終わる（何も書かず、何も消さない）
 //
 // 環境変数: VANISH_DIR（既定はこのファイルの隣の vanish/）、STRFRY_BIN（既定 /app/strfry）、
-// STRFRY_CONFIG（strfry が読む。既定 /etc/strfry.conf）
+// STRFRY_CONFIG（strfry が読む。既定 /etc/strfry.conf）、STRFRY_ARGS（lib/strfry-cli.mjs）
 
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
