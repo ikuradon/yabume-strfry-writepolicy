@@ -56,12 +56,12 @@ test("strfry sync は受け取るだけで動かし、失敗の行に公開鍵�
   const bin = join(dir, "strfry");
   writeFileSync(
     bin,
-    `#!/bin/sh\nprintf '%s\\n' "$@" > ${dir}/args\necho "bad ${"a".repeat(64)}" >&2\necho '1.0s [main thread     ]INFO| atexit' >&2\nexit 1\n`,
+    `#!/bin/sh\nprintf '%s\\n' "$@" > ${dir}/args\necho 'bad ${"a".repeat(64)} {"content":"text"}' >&2\necho '1.0s [main thread     ]INFO| atexit' >&2\nexit 1\n`,
     { mode: 0o755 },
   );
   await assert.rejects(
     createStrfry({ bin, args: [] }).syncDown(SOURCE, { kinds: [62] }),
-    /^Error: strfry sync: exit 1: bad <hex>$/,
+    /^Error: strfry sync: exit 1: bad <hex> \{\.\.\.$/,
   );
   assert.deepEqual(readFileSync(join(dir, "args"), "utf8").trim().split("\n"), [
     "sync",
@@ -69,6 +69,21 @@ test("strfry sync は受け取るだけで動かし、失敗の行に公開鍵�
     '--filter={"kinds":[62]}',
     "--dir=down",
   ]);
+});
+
+test("write policy が起動できなければ、strfry sync が正常に終わっても失敗にする", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "requests-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const bin = join(dir, "strfry");
+  writeFileSync(
+    bin,
+    `#!/bin/sh\necho "ERR| Couldn't setup plugin: gone" >&2\necho done >&2\n`,
+    { mode: 0o755 },
+  );
+  await assert.rejects(
+    createStrfry({ bin, args: [] }).syncDown(SOURCE, { kinds: [62] }),
+    /^Error: strfry sync: write policy failed$/,
+  );
 });
 
 test("requests.mjs は相手の URL が無ければ動かない", () => {

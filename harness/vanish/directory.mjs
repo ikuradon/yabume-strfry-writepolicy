@@ -405,6 +405,20 @@ try {
     65_000,
   );
   check("requests も新しい版で起動し直す", true);
+  // 署名の合わない要求は毎回届くので、プラグインが呼ばれる
+  const broken = sh("docker", [
+    "exec",
+    idOf("requests"),
+    "sh",
+    "-c",
+    "sed 's/directory.mjs/missing.mjs/' /etc/strfry.conf > /tmp/broken.conf;" +
+      " STRFRY_CONFIG=/tmp/broken.conf timeout 5 node /writepolicy/current/requests.mjs || true",
+  ]);
+  check(
+    "プラグインが起動できなければ synced と言わない",
+    broken.includes("write policy failed") && !broken.includes("synced"),
+    broken,
+  );
   compose("stop", "source");
   compose("restart", "requests");
   const down = await until("error", () =>
