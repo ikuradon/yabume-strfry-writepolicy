@@ -68,7 +68,13 @@ for (const rev of ["r1", "r2"]) {
   const to = join(live, "releases", rev);
   mkdirSync(to);
   // node_modules なしで動くこと
-  for (const f of ["directory.mjs", "vanish.mjs", "log.mjs", "lib"]) {
+  for (const f of [
+    "directory.mjs",
+    "vanish.mjs",
+    "requests.mjs",
+    "log.mjs",
+    "lib",
+  ]) {
     cpSync(join(root, f), join(to, f), { recursive: true });
   }
   writeFileSync(join(to, "REVISION"), `${rev}\n`);
@@ -153,6 +159,14 @@ const requests = signAll([
   request("other", "wss://relay.example.org"),
   ...crowd.map((by) => request(by, "ALL_RELAYS")),
 ]);
+const notRequests = signAll([
+  draft("bystander", T - 90, { kind: 0, content: "not a request" }),
+  draft("bystander", T - 90),
+]);
+const forged = {
+  ...signAll([request("bystander", "ALL_RELAYS")])[0],
+  sig: requests[0].sig,
+};
 const lateLists = signAll(lists("late", T - 100));
 const [lateRequest] = signAll([request("late", "ALL_RELAYS")]);
 // 消した後に、ほかのリレーと本人から来る、要求より前（1 件目は別の版）と後のもの
@@ -186,19 +200,29 @@ const count = (service, filter) =>
   Number(strfry(service, "scan", "--count", JSON.stringify(filter)));
 /** @param {{ id: string }[]} events */
 const stored = (events) => count("relay", { ids: events.map((e) => e.id) });
-const importTo = (/** @type {string} */ service, /** @type {string} */ input) =>
-  sh("docker", ["exec", "-i", idOf(service), "/app/strfry", "import"], {
-    input,
-  });
+const importTo = (
+  /** @type {string} */ service,
+  /** @type {string} */ input,
+  /** @type {string[]} */ ...args
+) =>
+  sh(
+    "docker",
+    ["exec", "-i", idOf(service), "/app/strfry", "import", ...args],
+    {
+      input,
+    },
+  );
 /** @param {object[]} events */
 const jsonl = (events) =>
   events.map((e) => JSON.stringify(e)).join("\n") + "\n";
-/** @returns {any[]} */
-const vanishLines = () =>
-  logs("vanish")
+/** @param {string} service @returns {any[]} */
+const linesOf = (service) =>
+  logs(service)
     .split("\n")
     .filter((l) => l.startsWith("{"))
     .map((l) => JSON.parse(l));
+const vanishLines = () => linesOf("vanish");
+const synced = () => linesOf("requests").filter((l) => l.requests === "synced");
 const recorded = () => {
   const path = join(work, "vanish/record.json");
   return existsSync(path)
@@ -241,10 +265,30 @@ try {
     nos,
   );
 
-  // --- 要求を集める: 溜まっている分は元のリレーから 1 回移し、その後は router ---
-  importTo("source", jsonl(requests));
-  importTo("relay", strfry("source", "scan", '{"kinds":[62]}'));
-  check("元のリレーの要求が移る", stored(requests) === requests.length);
+  // --- 要求を集める: 溜まっている分・router が止まっていた間の分はサービスが、その後は router が ---
+  await until("first sync", () => synced().length === 1);
+  compose("stop", "router");
+  importTo("source", jsonl([...requests, ...notRequests]));
+  // 署名の合わない要求（元のリレーが検証せずに入れたもの）
+  importTo("source", jsonl([forged]), "--no-verify");
+  compose("restart", "requests");
+  await until("sync", () => synced().length === 2);
+  check(
+    "requests が、元のリレーの要求だけを、署名を確かめて集める",
+    stored(requests) === requests.length &&
+      stored([...notRequests, forged]) === 0 &&
+      synced().at(-1).stored === requests.length &&
+      synced().at(-1).added === requests.length,
+    synced(),
+  );
+  compose("restart", "requests");
+  await until("again", () => synced().length === 3);
+  check("もう一度動かしても増えない", synced().at(-1).added === 0, synced());
+  compose("start", "router");
+  await until(
+    "router",
+    () => logs("router").match(/Connected to/g)?.length === 2,
+  );
   await source.publish(lateRequest);
   await until("late request", () => stored([lateRequest]) === 1);
   check("新しい要求は router で届く", true);
@@ -354,8 +398,26 @@ try {
     offline,
   );
 
+  // --- requests: 版の切り替え（1 分に 1 回見る）と、相手がいないとき ---
+  await until(
+    "requests on r2",
+    () => /requests\.mjs rev=r2/.test(logs("requests")),
+    65_000,
+  );
+  check("requests も新しい版で起動し直す", true);
+  compose("stop", "source");
+  compose("restart", "requests");
+  const down = await until("error", () =>
+    linesOf("requests").findLast((l) => l.requests === "error"),
+  );
+  check(
+    "相手がいなければ error を出す",
+    /connection error/.test(down.error),
+    down,
+  );
+
   // --- ログと木 ---
-  const vanishLog = logs("vanish");
+  const vanishLog = logs("vanish") + logs("requests");
   check(
     "ジョブのログに公開鍵・id もエラーも無い",
     !/[0-9a-f]{32}/.test(vanishLog) &&
@@ -381,7 +443,7 @@ try {
   console.log(`NG   ${/** @type {Error} */ (error).stack}`);
 } finally {
   for (const c of clients) c.close();
-  for (const s of ["relay", "router", "vanish"]) {
+  for (const s of ["relay", "router", "vanish", "requests"]) {
     try {
       writeFileSync(join(work, `${s}.log`), logs(s));
     } catch {

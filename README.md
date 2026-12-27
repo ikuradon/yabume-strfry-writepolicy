@@ -11,6 +11,7 @@
 | `directory.mjs`         | プロフィール・フォロー・リレーの一覧だけを集めるリレーの `writePolicy.plugin` と `pluginDown` | kind 0・3・10002 と消去の要求（kind 62）だけを受け付け、要求をした人のイベントを reject（[docs/directory.md](docs/directory.md)）。node_modules に依存しない                                                                                              |
 | `start-without-chat.sh` | `CHAT=deny` で `app.mjs` を動かす                                                             | DM・チャンネルの kind も拒否                                                                                                                                                                                                                              |
 | `vanish.mjs`            | compose のサービス（strfry からは呼ばない）                                                   | 消去の要求（NIP-62）に従うジョブ。既定では何もしない（[docs/vanish.md](docs/vanish.md)）                                                                                                                                                                  |
+| `requests.mjs`          | compose のサービス（strfry からは呼ばない）                                                   | 消去の要求（kind 62）を、要求を持つほかのリレーから 1 日 1 回集める（[docs/directory.md](docs/directory.md)）                                                                                                                                             |
 
 strfry は入口のファイルの mtime が変わると自動で読み直す。本番では版ごとのディレクトリ（`releases/<rev>`）を作り、設定のコマンドが通る `current` のシンボリックリンクを付け替えて入れ替える（[docs/deploy.md](docs/deploy.md)）。
 
@@ -21,14 +22,14 @@ strfry は入口のファイルの mtime が変わると自動で読み直す。
 - `lib/nip70.mjs` NIP-70 の検査（保護タグは strfry と同じ判定。リポストの埋め込みは strfry より広い）
 - `lib/event-scan.mjs` リポストの content の JSON を調べるスキャナ
 - `lib/router.mjs` router で写さないイベントの検査（NIP-70・一時イベント・relay-local・DM。docs/router.md）
-- `lib/vanish.mjs` 消去の要求（NIP-62）をした人のイベントの検査。`lib/vanish-job.mjs`・`lib/strfry-cli.mjs` は消去のジョブ（docs/vanish.md）
+- `lib/vanish.mjs` 消去の要求（NIP-62）をした人のイベントの検査。`lib/vanish-job.mjs`・`lib/strfry-cli.mjs` は消去のジョブ（docs/vanish.md）、`lib/requests.mjs` は要求を集めるサービス（docs/directory.md）
 - `lib/plugin-io.mjs` strfry との入出力（1 行 1 件の JSON）と監査ログ
 - `lib/lines.mjs` strfry の出力を `\n` だけで行に分ける（プラグインの入力と、消去のジョブの `strfry scan`）
 - `lib/geoip.mjs`・`lib/local-ip.mjs`・`lib/passport.mjs`・`lib/rate-limit.mjs` 外部（GeoLite2・ip-cidr・Redis・rate-limiter-flexible）
 - `log.mjs` 監査ログと GeoIP の失敗ログの組み立て
 - `test/legacy/` 旧実装（d4183db）の写し。新旧比較テスト用で、手を入れない
 - `scripts/` 本番への入れ方（`update-release.sh` が `build-release.sh` → `smoke.mjs` → `switch-release.sh` を順に行う。`check-config.sh`。docs/deploy.md）
-- `lib/revision.mjs` 起動時に自分の版（`REVISION`）を stderr に 1 行出す
+- `lib/revision.mjs` 起動時に自分の版（`REVISION`）を stderr に 1 行出す。動き続けるサービスが、版の切り替えに気づく
 
 ## 開発
 

@@ -70,6 +70,7 @@ const setup = (t, events) => {
       ));
   /** @type {import("../lib/strfry-cli.mjs").Strfry} */
   const strfry = {
+    syncDown: async () => {},
     scan: async (filter, onEvent) => {
       const filters = [filter].flat();
       // 新しい書き込みが続いているリレー

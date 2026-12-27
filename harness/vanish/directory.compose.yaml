@@ -53,6 +53,18 @@ services:
       - ${WORK}/vanish:/writepolicy/vanish:ro
       - ${WORK}/vanish:/vanish
 
+  # 要求を元のリレーから集める。外へ出るので、vanish とは分ける
+  requests:
+    <<: *directory
+    entrypoint: ["node", "/writepolicy/current/requests.mjs"]
+    command: []
+    pid: service:relay
+    depends_on: { relay: { condition: service_started, restart: true } }
+    environment:
+      STRFRY_CONFIG: /etc/strfry.conf
+      STRFRY_ARGS: ""
+      REQUESTS_FROM: ws://source:7777
+
   # 要求を集めている元のリレー（ほかの版の strfry。プラグインなし）
   source:
     image: ${HARNESS_IMAGE:?}
