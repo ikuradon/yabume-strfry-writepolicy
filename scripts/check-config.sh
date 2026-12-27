@@ -32,7 +32,7 @@ DB=$(mktemp -d)
 LOG=$(mktemp)
 trap 'rm -rf "$DB" "$LOG"' EXIT
 set +e
-docker run --rm --network none \
+docker run --rm --init --network none \
   -v "$DB:/app/strfry-db" \
   -v "$STRFRY_CONF:/etc/strfry.conf:ro" \
   -v "$ROUTER_CONF:/app/strfry-router.config:ro" \
@@ -41,7 +41,8 @@ docker run --rm --network none \
 RC=$?
 set -e
 grep -E 'Failed to|error|New stream group' "$LOG" | sed 's/^/  /' | head -40
-if [ $RC -ne 124 ]; then
+# 時間が来るまで動いていれば 124（GNU の timeout）か 143（BusyBox。Alpine のイメージ）
+if [ $RC -ne 124 ] && [ $RC -ne 143 ]; then
   echo "NG strfry router exited early (exit $RC)"
   tail -20 "$LOG"
   exit 1

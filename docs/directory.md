@@ -17,7 +17,7 @@
 ジョブは自分の DB にある kind 62 だけを読む。strfry が署名を確かめて保存したものなので、ほかのリレーの記録を写したり、確かめる処理を別に作ったりしなくてよい。
 
 - これから来るもの: router の filter に 62 を足す（`{"kinds":[0,3,10002,62]}`）。直接の書き込みも受け付ける。
-- 溜まっているもの: router は新しいものしか受け取らない（`limit: 0`）ので、要求を持っているリレーから 1 回移す。`import` は署名を確かめ、同じものは二度入らない。**router が止まっていた後は、もう一度行う**（止まっていた間の要求は届かない）。
+- 溜まっているもの: router は新しいものしか受け取らない（`limit: 0`）ので、要求を持っているリレーから 1 回移す。`import` は署名を確かめ、同じものは二度入らない。ただし、相手との接続が切れていた間の要求は、数秒でも届かない。**1 日 1 回、定期に行う**（同じものは増えない）。
 
 ```sh
 docker exec <要求を持つ relay> /app/strfry scan '{"kinds":[62]}' \
@@ -41,7 +41,7 @@ node を持つイメージの strfry に上げたら、この手順は要らな�
 strfry 1.0.4 での違い:
 
 - `--set` が無い（使い方を出して正常終了する）。ジョブに `STRFRY_ARGS: ""` を渡す。ジョブのコンテナの、開けるファイルの数の上限（`ulimits`）は relay と同じにする。
-- プラグインの応答に期限が無い。応答が来なければ、書き込みがそこで止まる。
+- プラグインの応答に期限が無い。応答が来ないか、8191 バイトを超えると、書き込みがそこで止まる（長すぎる id は `lib/plugin-io.mjs` が返さない）。
 - 版の切り替え（入口の mtime）でプラグインを起動し直すのは同じ。
 
 ## 置き方
@@ -65,12 +65,13 @@ vanish:
     - <relay と同じ DB と strfry.conf>
     - <LIVE>:/writepolicy:ro
     - /dev/null:/writepolicy/.env:ro
+    - <ディレクトリの vanish>:/writepolicy/vanish:ro # VANISH_DIR を落としても、よその設定で動かないように
     - <ディレクトリの vanish>:/vanish
 ```
 
 `LIVE/vanish/` と `LIVE/.env` が無いと、読み取り専用の中に重ねる場所が作れず、コンテナが起動しない。
 
-設定のコマンドは `/writepolicy/current/directory.mjs`。**`vanish` を重ね忘れると、書き込みのリレーの記録で拒否する**ので、起動した後に `vanish record loaded: authors=N` の人数を確かめる。
+設定のコマンドは `/writepolicy/current/directory.mjs`。`directory.mjs` の無い版に `current` を切り替えると、すべてのイベントを拒否する（[deploy.md](deploy.md) の「戻す」）。**`vanish` を重ね忘れると、書き込みのリレーの記録で拒否する**ので、起動した後に `vanish record loaded: authors=N` の人数を確かめる。
 
 ## 試験
 

@@ -176,7 +176,7 @@ docker compose logs --since $SINCE strfry-relay strfry-router \
 付け替えと strfry の起動が重なると（strfry はプラグインを起動してから入口の mtime を記録するので、その間に付け替わると）、**前の版で動いているのに新しい版の mtime が記録され、以後読み直されない**ことがありうる。上で `$SINCE` 以降に前の版（`$PREV` のコミット）の `writepolicy started` が出ていたら、新しい版の入口の mtime を変えて全部のプラグインをもう一度読み直させる（中身は変わらない）:
 
 ```sh
-touch $LIVE/$R/app.mjs $LIVE/$R/nip70.mjs \
+touch $LIVE/$R/app.mjs $LIVE/$R/nip70.mjs $LIVE/$R/directory.mjs \
   && SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ) && sleep 60 \
   && docker compose logs --since $SINCE strfry-relay strfry-router | grep -oE 'writepolicy started: [^ ]+ rev=[^ ]+' | sort | uniq -c
 ```
@@ -192,6 +192,8 @@ $LIVE/$R/scripts/switch-release.sh $LIVE ${PREV#releases/}
 戻したあとも「動いている版を確かめる」と同じく、`writepolicy started` の版が前の版になっていることを確かめる（ずれていたら前の版の入口を touch する）。
 
 消去のジョブ（docs/vanish.md）を動かしているときは、`lib/vanish.mjs` の無い版に戻さない（拒否が無くなり、消したものが戻りうる）。やむを得ず戻すなら、先に `docker compose stop vanish`。版を替えるとジョブは自分で起動し直すので、そのログの `writepolicy started: vanish.mjs rev=` も確かめる。
+
+**一覧だけを集めるリレー（[directory.md](directory.md)）も同じ `current` を使っているとき**は、切り替えも戻しも両方に効く。`directory.mjs` の無い版に戻すと、そのリレーと router はすべてのイベントを拒否する（`switch-release.sh` が WARNING を出す）。どうしても戻すなら、先にそのリレーの設定を戻す。動いている版は、そのリレーのログでも確かめる。
 
 古い版のディレクトリは、戻す必要が無くなってから消す（`readlink $LIVE/current` が指していないことを確かめて `rm -rf $LIVE/releases/<rev>`）。
 

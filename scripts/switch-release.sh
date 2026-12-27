@@ -34,12 +34,16 @@ if [ "$PREV" = "$TARGET" ]; then
   exit 0
 fi
 if [ -n "$PREV" ]; then
-  for f in app.mjs nip70.mjs start-without-chat.sh; do
+  for f in app.mjs nip70.mjs directory.mjs start-without-chat.sh; do
     if [ -e "$LIVE/$TARGET/$f" ] && [ -e "$LIVE/$PREV/$f" ] &&
       [ "$(stat -c %y "$LIVE/$TARGET/$f")" = "$(stat -c %y "$LIVE/$PREV/$f")" ]; then
       touch "$LIVE/$TARGET/$f"
     fi
   done
+fi
+
+if [ -e "$LIVE/$PREV/directory.mjs" ] && [ ! -e "$LIVE/$TARGET/directory.mjs" ]; then
+  echo "WARNING: $TARGET has no directory.mjs; a relay that uses it (docs/directory.md) will refuse every event" >&2
 fi
 
 rm -f "$LIVE/.current.new"

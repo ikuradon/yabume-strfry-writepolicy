@@ -50,6 +50,7 @@ services:
       - ${WORK}/relay.conf:/etc/strfry.conf:ro
       - ${WORK}/live:/writepolicy:ro
       - /dev/null:/writepolicy/.env:ro
+      - ${WORK}/vanish:/writepolicy/vanish:ro
       - ${WORK}/vanish:/vanish
 
   # 要求を集めている元のリレー（ほかの版の strfry。プラグインなし）
