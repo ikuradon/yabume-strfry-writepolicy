@@ -71,19 +71,48 @@ test("strfry sync は受け取るだけで動かし、失敗の行に公開鍵�
   ]);
 });
 
-test("write policy が起動できなければ、strfry sync が正常に終わっても失敗にする", async (t) => {
+// 1.0.4 は「Couldn't setup plugin」、新しい strfry は「Plugin error:」と書く
+for (const wording of ["Couldn't setup plugin: gone", "Plugin error: gone"]) {
+  test(`write policy が起動できなければ、strfry sync が正常に終わっても失敗にする（${wording}）`, async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "requests-"));
+    t.after(() => rmSync(dir, { recursive: true }));
+    const bin = join(dir, "strfry");
+    writeFileSync(
+      bin,
+      `#!/bin/sh\necho "1.0s [main thread     ]ERR| ${wording}" >&2\necho done >&2\n`,
+      { mode: 0o755 },
+    );
+    await assert.rejects(
+      createStrfry({ bin, args: [] }).syncDown(SOURCE, { kinds: [62] }),
+      /^Error: strfry sync: write policy failed$/,
+    );
+  });
+}
+
+test("失敗の理由の後に出る、書き込みの情報の行と転送量の行を、理由として扱わない", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "requests-"));
   t.after(() => rmSync(dir, { recursive: true }));
   const bin = join(dir, "strfry");
-  writeFileSync(
-    bin,
-    `#!/bin/sh\necho "ERR| Couldn't setup plugin: gone" >&2\necho done >&2\n`,
-    { mode: 0o755 },
-  );
-  await assert.rejects(
-    createStrfry({ bin, args: [] }).syncDown(SOURCE, { kinds: [62] }),
-    /^Error: strfry sync: write policy failed$/,
-  );
+  const after = [
+    "1.0s [main thread     ]INFO| Sync transfer stats  UP: 1 KB (0% compressed)  DN: 2 KB (0% compressed)",
+    "1.0s [Writer          ]INFO| Writer: added: 1 dups: 0 replaced: 0 deleted: 0",
+    "1.0s [main thread     ]INFO| atexit",
+  ];
+  // 書き込みのスレッドの行でも、エラーは理由として残す
+  for (const reason of [
+    "1.0s [main thread     ]ERR| gone",
+    "1.0s [Writer          ]ERR| gone",
+  ]) {
+    writeFileSync(
+      bin,
+      `#!/bin/sh\ncat >&2 <<'EOF'\n${[reason, ...after].join("\n")}\nEOF\nexit 1\n`,
+      { mode: 0o755 },
+    );
+    await assert.rejects(
+      createStrfry({ bin, args: [] }).syncDown(SOURCE, { kinds: [62] }),
+      { message: `strfry sync: exit 1: ${reason}` },
+    );
+  }
 });
 
 test("requests.mjs は相手の URL が無ければ動かない", () => {
