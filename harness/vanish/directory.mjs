@@ -17,6 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { hasPluginError } from "../../lib/strfry-cli.mjs";
 import { renderRecord } from "../../lib/vanish.mjs";
 import { Client, publicKeys, sh, signAll, sleep, until } from "./lib.mjs";
 
@@ -440,7 +441,7 @@ try {
   );
   check(
     "strfry の設定のエラー・プラグインの異常が無い",
-    !["relay", "router"].some((s) => /Couldn't setup plugin/.test(logs(s))),
+    !["relay", "router"].some((s) => hasPluginError(logs(s))),
   );
   check(
     "relay のコンテナから .env が見えない",

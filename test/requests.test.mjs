@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runRequests } from "../lib/requests.mjs";
-import { createStrfry } from "../lib/strfry-cli.mjs";
+import { createStrfry, hasPluginError } from "../lib/strfry-cli.mjs";
 import { ROOT } from "./support/plugin-process.mjs";
 
 const SOURCE = "wss://relay.example.com";
@@ -71,6 +71,8 @@ test("strfry sync は受け取るだけで動かし、失敗の行に公開鍵�
   ]);
 });
 
+const HEAD = "2026-01-01 00:00:00.000 (   1.000s) [main thread     ]";
+
 // 1.0.4 は「Couldn't setup plugin」、新しい strfry は「Plugin error:」と書く
 for (const wording of ["Couldn't setup plugin: gone", "Plugin error: gone"]) {
   test(`write policy が起動できなければ、strfry sync が正常に終わっても失敗にする（${wording}）`, async (t) => {
@@ -79,7 +81,7 @@ for (const wording of ["Couldn't setup plugin: gone", "Plugin error: gone"]) {
     const bin = join(dir, "strfry");
     writeFileSync(
       bin,
-      `#!/bin/sh\necho "1.0s [main thread     ]ERR| ${wording}" >&2\necho done >&2\n`,
+      `#!/bin/sh\necho "${HEAD} ERR| ${wording}" >&2\necho done >&2\n`,
       { mode: 0o755 },
     );
     await assert.rejects(
@@ -88,6 +90,27 @@ for (const wording of ["Couldn't setup plugin: gone", "Plugin error: gone"]) {
     );
   });
 }
+
+test("プラグインの失敗は、エラーの行の見出しのすぐ後の文言だけで見分ける", () => {
+  for (const wording of ["Couldn't setup plugin: gone", "Plugin error: gone"]) {
+    const line = `${HEAD} ERR| ${wording}`;
+    assert.ok(hasPluginError(line));
+    // ログ全体でも（harness/vanish/directory.mjs）
+    assert.ok(hasPluginError(`${HEAD}INFO| a\n${line}\n${HEAD}INFO| b\n`));
+    // プラグインの改行の無い出力の後につながっても、見落とさない
+    assert.ok(hasPluginError(`a || b${line}`));
+    // ほかのリレーから来た文字列や、イベントの本文にあるもの
+    for (const other of [
+      `${HEAD}WARN| NOTICE from relay: ${wording}`,
+      `${HEAD}WARN| Rejected event: {"content":"${wording}"} reason: old`,
+      `${HEAD}WARN| Rejected event: {"content":"\u2028${wording}"} reason: old`,
+      `${HEAD} ERR| Got NEG-ERR response from relay: ["NEG-ERR","N","${wording}"]`,
+      `${HEAD}INFO| a\n${wording}`,
+    ]) {
+      assert.ok(!hasPluginError(other), other);
+    }
+  }
+});
 
 test("失敗の理由の後に出る、書き込みの情報の行と転送量の行を、理由として扱わない", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "requests-"));
@@ -100,8 +123,8 @@ test("失敗の理由の後に出る、書き込みの情報の行と転送量�
   ];
   // 書き込みのスレッドの行でも、エラーは理由として残す
   for (const reason of [
-    "1.0s [main thread     ]ERR| gone",
-    "1.0s [Writer          ]ERR| gone",
+    "1.0s [main thread     ] ERR| gone",
+    "1.0s [Writer          ] ERR| gone",
   ]) {
     writeFileSync(
       bin,
